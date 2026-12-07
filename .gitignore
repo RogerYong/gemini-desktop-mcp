@@ -1,0 +1,23 @@
+# ---- 运行时状态：绝不入库 ----
+# OAuth 登录密码（明文）
+auth-password.txt
+
+# OAuth 客户端 / token / JWT 签名私钥 / 加密 secret
+auth-data/
+
+# 访问日志（含 client_id、请求行、可能的明文敏感信息）
+logs/
+
+# ---- 二进制：用 fetch-mcp-auth-proxy.ps1 按版本拉取，不入库 ----
+*.exe
+
+# ---- 防御性忽略 ----
+*.pem
+*.key
+*.crt
+*.db
+*.db-wal
+*.db-shm
+
+# installed-binary sidecar (rewritten by fetch-mcp-auth-proxy.ps1)
+mcp-auth-proxy.exe.version.json

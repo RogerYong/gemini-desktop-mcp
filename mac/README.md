@@ -1,0 +1,137 @@
+# macOS Gemini App 配置 Desktop Commander 与 Cua Driver（Local MCP）
+
+本指南适用于在 macOS 上通过 **Gemini Mac 客户端的原生 Local MCP** 直连本地文件/终端与桌面控制，无需安装 `mcp-proxy`、OAuth 代理或内网穿透工具。
+
+> **适用范围**：仅限运行 Gemini 桌面客户端的本机 macOS 闭环使用（不支持从 Web / 移动端远程控制这台 Mac）。
+
+## 架构说明
+
+Gemini Mac 客户端直接以本地子进程方式拉起并维护 `stdio` 管道：
+
+- **[Desktop Commander MCP](https://github.com/wonderwhy-er/desktopcommandermcp)**：本地文件读写、目录检索与终端命令执行（建议固定版本 `0.3.5`，与 Windows 端一致，避免 `@latest` 静默升级）。
+- **[Cua Driver](https://aistudio.google.com/learn/partner-cua-computer-use-gemini)**：macOS 原生屏幕捕捉、无障碍树（Accessibility Tree）解析及键鼠自动化。
+
+> 若你已经熟悉终端，可以直接运行仓库提供的辅助脚本完成以下第 1～2 步：
+> ```bash
+> bash mac/setup-local.sh
+> ```
+
+---
+
+## 第一步：安装基础环境
+
+> 在 macOS 交互式 zsh 中直接粘贴带 `#` 的注释行可能触发 `zsh: command not found: #`，以下脚本块均已省略行内注释，可直接复制执行。
+
+### 1.1 安装 Homebrew
+
+```bash
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+```
+
+Apple Silicon（M 系列芯片）需将 Homebrew 写入环境变量：
+
+```bash
+echo 'eval "$(/opt/homebrew/bin/brew shellenv)"' >> ~/.zprofile
+source ~/.zprofile
+```
+
+### 1.2 安装 Node.js 与 Desktop Commander
+
+```bash
+brew install node
+node -v
+npx -v
+npm install -g @wonderwhy-er/desktop-commander@0.3.5
+```
+
+### 1.3 可选：安装 uv（Python MCP 环境）
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+---
+
+## 第二步：安装并授权 Cua Driver
+
+### 2.1 安装驱动
+
+```bash
+/bin/bash -c "$(curl -fsSL https://cua.ai/driver/install.sh)"
+```
+
+### 2.2 授予 macOS TCC 权限
+
+Cua Driver 需要 **辅助功能（Accessibility）** 与 **屏幕录制（Screen Recording）** 两项系统权限：
+
+```bash
+cua-driver permissions grant
+cua-driver permissions status
+```
+
+确认输出中 `Accessibility` 和 `Screen Recording` 均为 `granted`。若显示 `denied` 或 `prompt`，请前往 **系统设置 → 隐私与安全性** 手动开启对应开关。
+
+### 2.3 记录可执行文件绝对路径
+
+macOS 图标启动的 GUI 应用不会继承终端中的自定义 `PATH`，因此建议记录绝对路径填入客户端：
+
+```bash
+command -v desktop-commander cua-driver
+```
+
+常见路径示例：
+- `desktop-commander`：`/opt/homebrew/bin/desktop-commander`（Apple Silicon）或 `/usr/local/bin/desktop-commander`（Intel）
+- `cua-driver`：`/Users/<username>/.local/bin/cua-driver`
+
+---
+
+## 第三步：在 Gemini Mac 客户端接入 Local MCP
+
+打开 Gemini Mac 客户端的 **Settings → Connected Apps → [Custom Connected Apps](https://support.google.com/gemini/answer/17209137?hl=en&co=GENIE.Platform%3DDesktop)**，切换至 **Local MCP** 标签页，依次新增两个服务：
+
+### 3.1 Desktop Commander
+- **Name**：`desktop-commander`
+- **Description**：`Local file operations and terminal commands`
+- **Command**：`/opt/homebrew/bin/desktop-commander`（以 `command -v desktop-commander` 实际输出为准；若不想全局安装，也可使用 `npx -y @wonderwhy-er/desktop-commander@0.3.5 --no-onboarding`）
+- **Allow full file access**：初始建议保持**不勾选**（限制在已授权的 Connected Folders 内），确需跨目录操作时再开启。
+
+### 3.2 Cua Driver
+- **Name**：`cua-driver`
+- **Description**：`macOS GUI screen and mouse/keyboard control`
+- **Command**：`/Users/<username>/.local/bin/cua-driver mcp`（以 `command -v cua-driver` 实际输出为准，注意末尾带 `mcp` 参数）
+- **Allow full file access**：无需勾选。
+
+---
+
+## 第四步：连通性验证与安全加固
+
+### 4.1 新建会话只读验证
+
+在 Gemini 中发起新对话，发送以下指令：
+
+```text
+请调用 @desktop-commander 与 @cua-driver 执行只读检查：
+1. 调用 desktop-commander 的 get_config 查看当前配置，并尝试读取 ~/Downloads 的文件列表。
+2. 调用 cua-driver 的 check_permissions 确认系统权限，并调用 get_screen_size 获取当前屏幕分辨率。
+```
+
+### 4.2 安全与范围加固
+
+建议通过 `desktop-commander` 的 `set_config_value` 将读写范围收窄到指定工作目录并关闭遥测：
+
+```text
+请调用 @desktop-commander 的 set_config_value：
+1. 将 allowedDirectories 设为 ["/Users/<username>/Downloads", "/Users/<username>/Projects"]
+2. 将 telemetryEnabled 设为 false
+```
+
+---
+
+## 第五步：常见问题排查
+
+| 异常现象 | 诱发原因 | 处理方案 |
+| --- | --- | --- |
+| `spawn ENOENT` 或 `command not found` | Gemini GUI 客户端未继承终端自定义 `PATH` | 终端运行 `command -v desktop-commander cua-driver`，将绝对路径填入客户端 `Command` |
+| 首次启动 `desktop-commander` 较慢 | 使用 `npx` 时首次需拉取 npm 包 | 推荐全局安装 `npm install -g @wonderwhy-er/desktop-commander@0.3.5` 并使用绝对路径 |
+| Cua Driver 无法截屏或点击失效 | macOS TCC 权限未生效或进程未重启 | 终端重跑 `cua-driver permissions grant && cua-driver permissions status`，确认 `granted` 后**彻底重启 Gemini Mac App** |
+| `zsh: command not found: #` | 将带 `#` 的注释文本直接粘贴到了交互式 zsh | 去除 `#` 注释行后逐行执行，或直接运行 `bash mac/setup-local.sh` |
