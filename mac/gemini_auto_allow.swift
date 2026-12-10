@@ -1,10 +1,22 @@
 import Cocoa
 import ApplicationServices
+import CoreGraphics
 
 enum AppPolicy: String {
     case always
     case once
     case off
+}
+
+func isScreenLocked() -> Bool {
+    guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else {
+        return false
+    }
+    return (dict["CGSSessionScreenIsLocked"] as? Bool) ?? false
+}
+
+func runLoopSleep(_ seconds: TimeInterval) {
+    RunLoop.current.run(until: Date().addingTimeInterval(seconds))
 }
 
 func getStringAttr(_ element: AXUIElement, _ attr: String) -> String? {
@@ -60,15 +72,13 @@ func matchLabel(_ element: AXUIElement, targets: [String], prefixes: [String] = 
 }
 
 // 检测当前窗口是否出现“额度用完”或“会话异常结束（Something went wrong + Try again）”
-// 使用短文本精确/前缀匹配及按钮组合，避免被普通对话内容误触发
 func detectPauseReason(_ element: AXUIElement, depth: Int = 0, state: inout (hasTryAgainBtn: Bool, hasGoBackBtn: Bool, reason: String?)) {
     if depth > 45 || state.reason != nil { return }
 
     let role = getStringAttr(element, kAXRoleAttribute) ?? ""
     if role == kAXButtonRole {
-        if let label = matchLabel(element, targets: ["Try again", "重试"]) {
+        if matchLabel(element, targets: ["Try again", "重试"]) != nil {
             state.hasTryAgainBtn = true
-            _ = label
         } else if matchLabel(element, targets: ["Go back", "返回"]) != nil {
             state.hasGoBackBtn = true
         }
@@ -167,7 +177,6 @@ func findAndClickAllow(_ element: AXUIElement, appPolicy: AppPolicy, depth: Int 
     return nil
 }
 
-// 检查 Gemini 输入框是否有未发送草稿（仅匹配底部输入框，避免误判历史消息中的 AXTextArea）
 func hasDraftInComposeBox(_ element: AXUIElement, depth: Int = 0) -> Bool {
     if depth > 25 { return false }
 
@@ -309,11 +318,12 @@ let nonApprovalCooldown: TimeInterval = 15.0
 let brokenChatCooldown: TimeInterval = 60.0
 var cooldownUntil: [String: Date] = [:]
 var lastLoggedPauseReason: String?
+var wasLocked = false
 
 let trusted = AXIsProcessTrusted()
 let initialWindows = getGeminiWindows()
 
-print("[gemini_auto_allow] AXIsProcessTrusted=\(trusted), Gemini窗口数=\(initialWindows.count), 多会话自动切换=已开启(防打断=\(idleThreshold)s, 异常/限额自动暂停), App授权策略=\(appPolicy.rawValue), 轮询间隔=\(interval)s")
+print("[gemini_auto_allow] AXIsProcessTrusted=\(trusted), Gemini窗口数=\(initialWindows.count), 多会话自动切换=已开启(防打断=\(idleThreshold)s, 锁屏解锁自动恢复), App授权策略=\(appPolicy.rawValue), 轮询间隔=\(interval)s")
 if !trusted {
     fputs("[gemini_auto_allow] 警告: 当前终端尚未获得辅助功能权限，请按 ⌘Q 完全重启终端后再运行。\n", stderr)
 }
@@ -323,6 +333,25 @@ let df = DateFormatter()
 df.dateFormat = "HH:mm:ss"
 
 while true {
+    if isScreenLocked() {
+        if !wasLocked {
+            print("[\(df.string(from: Date()))] 检测到锁屏，暂停轮询（解锁后自动恢复）")
+            fflush(stdout)
+            wasLocked = true
+        }
+        runLoopSleep(max(interval, 1.5))
+        continue
+    }
+
+    if wasLocked {
+        wasLocked = false
+        cooldownUntil.removeAll()
+        lastLoggedPauseReason = nil
+        print("[\(df.string(from: Date()))] 检测到屏幕已解锁，已重置状态并恢复监听")
+        fflush(stdout)
+        runLoopSleep(0.8)
+    }
+
     let windows = getGeminiWindows()
     var clickedAny = false
     var activePauseReason: String?
@@ -338,7 +367,7 @@ while true {
             print("[\(df.string(from: Date()))] 已自动点击: \(clicked)")
             fflush(stdout)
             clickedAny = true
-            Thread.sleep(forTimeInterval: 1.5)
+            runLoopSleep(1.5)
             break
         }
     }
@@ -370,7 +399,7 @@ while true {
                 }
                 let pressRes = AXUIElementPerformAction(chat.element, kAXPressAction as CFString)
                 if pressRes == .success {
-                    Thread.sleep(forTimeInterval: 0.35)
+                    runLoopSleep(0.35)
                     if let pauseReason = getWindowPauseReason(win) {
                         let preview = String(chat.label.prefix(24))
                         print("[\(df.string(from: Date()))] 会话「\(preview)」处于「\(pauseReason)」，跳过并冷却 60s")
@@ -383,7 +412,7 @@ while true {
                         print("[\(df.string(from: Date()))] 已切换至「\(preview)」并自动点击: \(clicked)")
                         fflush(stdout)
                         clickedAny = true
-                        Thread.sleep(forTimeInterval: 1.5)
+                        runLoopSleep(1.5)
                         break
                     } else {
                         // 非审批类 Needs attention（如等待文字回复），冷却 15 秒避免反复切屏
@@ -395,5 +424,5 @@ while true {
         }
     }
 
-    Thread.sleep(forTimeInterval: interval)
+    runLoopSleep(interval)
 }

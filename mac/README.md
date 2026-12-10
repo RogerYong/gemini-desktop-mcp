@@ -174,6 +174,11 @@ Gemini Mac 客户端通过 `stdio` 直接拉起的 Local MCP 子进程会继承�
    chmod +x mac/start-proxy.sh
    ./mac/start-proxy.sh
    ```
+   如需开机/登录后自动在后台常驻运行，可注册 LaunchAgent（卸载加 `--uninstall`）：
+   ```bash
+   chmod +x mac/install-launchagent.sh
+   ./mac/install-launchagent.sh
+   ```
 3. **在 Gemini 客户端接入**：
    - 若客户端支持直接填写本地 StreamableHTTP 地址：填入 `http://127.0.0.1:8080/servers/commander/mcp`；
    - 若仅支持 `stdio` 启动命令，使用 `mcp-proxy` 客户端模式转发即可：

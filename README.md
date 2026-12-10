@@ -33,6 +33,7 @@ Gemini Mac 桌面端已内置基础的本地文件读写、命令执行与 Compu
 │   ├── setup-local.sh             # 一键安装依赖、申请 TCC 权限并输出绝对路径
 │   ├── servers.json               # mcp-proxy 命名服务配置（与 windows/servers.json 一致）
 │   ├── start-proxy.sh             # 在沙盒外终端启动 mcp-proxy（127.0.0.1:8080）
+│   ├── install-launchagent.sh     # 注册 macOS LaunchAgent 实现登录后自动常驻启动
 │   ├── gemini_auto_allow.swift    # 原生 AXUIElement 自动审批工具弹窗（支持多会话切换）
 │   └── gemini_auto_allow.sh       # 自动编译并启动 gemini_auto_allow 的入口脚本
 └── windows/
