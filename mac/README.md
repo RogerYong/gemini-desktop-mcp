@@ -142,8 +142,8 @@ command -v desktop-commander cua-driver
 
 Gemini Mac 客户端在执行本地工具调用时会弹出 `Cancel` / `Allow` 审批卡片（无 `Always allow` 选项）。如需在受控环境下自动通过审批，可使用仓库内置的原生 `AXUIElement` 监听脚本：
 
-- **原理**：直接通过 macOS 无障碍树定位 `id=tab_stop_Allow` 按钮并触发 `kAXPressAction`，**不抢占鼠标焦点**，支持多显示器、非全屏及后台被遮挡状态（请勿 `⌘M` 最小化或 `⌘H` 隐藏窗口）。
-- **多会话自动巡检**：当前页面无审批弹窗时，会自动切换至左侧边栏带 `Needs attention` 标记的后台会话处理审批（非审批类提示冷却 15 秒，避免反复切屏）。
+- **原理**：直接通过 macOS 无障碍树定位 `id=tab_stop_Allow` 按钮并触发 `kAXPressAction`，**不抢占鼠标焦点**，支持多显示器、非全屏及后台被遮挡状态（请勿 `⌘M` 最小化或 `⌘H` 隐藏窗口，也不要将其他 App 设为原生全屏 Space 覆盖 Gemini）。
+- **多会话自动巡检与防打断**：当前页面无审批弹窗时，会自动切换至左侧边栏带 `Needs attention` 标记的后台会话处理审批（非审批类提示冷却 15 秒）；若检测到你正在 Gemini 内打字（默认 5 秒内有键盘输入）或输入框有未发送草稿，会暂停切屏，避免打断输入。
 - **权限要求**：在 **系统设置 → 隐私与安全性 → 辅助功能**（macOS 27+ 中文界面为 **设备控制和数据访问**）中为当前终端（如 iTerm2 / Terminal）开启授权，并 `⌘Q` 重启终端。
 
 ```bash
@@ -153,4 +153,5 @@ chmod +x mac/gemini_auto_allow.sh
 
 可选参数与环境变量：
 - `--app-policy always|once|off`（或环境变量 `GEMINI_APP_POLICY`）：控制 Computer use 第三方 App 授权弹窗（`Let Gemini work with ...?`）的点击策略，默认 `always`（点击 `Always allow`），可改为 `once`（点击 `Allow once`）或 `off`（不自动处理此类弹窗）。
+- `--idle-seconds <秒>`（或环境变量 `GEMINI_IDLE_SECONDS`）：在 Gemini 前台停止键盘输入多少秒后才允许自动切会话，默认 `5.0`。
 - 轮询间隔（秒），默认 `1.0`：例如 `./mac/gemini_auto_allow.sh --app-policy once 0.8`。

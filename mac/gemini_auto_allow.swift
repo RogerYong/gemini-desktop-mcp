@@ -16,13 +16,17 @@ func getStringAttr(_ element: AXUIElement, _ attr: String) -> String? {
     return nil
 }
 
-func isElementEnabled(_ element: AXUIElement) -> Bool {
+func getBoolAttr(_ element: AXUIElement, _ attr: String) -> Bool? {
     var value: AnyObject?
-    let err = AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &value)
-    if err == .success, let enabled = value as? Bool {
-        return enabled
+    let err = AXUIElementCopyAttributeValue(element, attr as CFString, &value)
+    if err == .success, let b = value as? Bool {
+        return b
     }
-    return true
+    return nil
+}
+
+func isElementEnabled(_ element: AXUIElement) -> Bool {
+    return getBoolAttr(element, kAXEnabledAttribute) ?? true
 }
 
 func getChildren(_ element: AXUIElement) -> [AXUIElement] {
@@ -118,6 +122,49 @@ func findAndClickAllow(_ element: AXUIElement, appPolicy: AppPolicy, depth: Int 
     return nil
 }
 
+// 检查 Gemini 输入框是否有未发送草稿（仅匹配底部输入框，避免误判历史消息中的 AXTextArea）
+func hasDraftInComposeBox(_ element: AXUIElement, depth: Int = 0) -> Bool {
+    if depth > 25 { return false }
+
+    if let role = getStringAttr(element, kAXRoleAttribute), role == kAXTextAreaRole {
+        let help = getStringAttr(element, kAXHelpAttribute) ?? ""
+        let placeholder = getStringAttr(element, kAXPlaceholderValueAttribute) ?? ""
+        let isComposeBox =
+            help.contains("Enter your prompt") ||
+            help.contains("输入") ||
+            placeholder.contains("What’s next") ||
+            placeholder.contains("Ask Gemini") ||
+            placeholder.contains("问问")
+
+        if isComposeBox {
+            let val = (getStringAttr(element, kAXValueAttribute) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !val.isEmpty && val != placeholder {
+                return true
+            }
+            return false
+        }
+    }
+
+    for child in getChildren(element) {
+        if hasDraftInComposeBox(child, depth: depth + 1) {
+            return true
+        }
+    }
+    return false
+}
+
+func isUserInteractingWithGemini(idleThreshold: TimeInterval) -> Bool {
+    guard NSWorkspace.shared.frontmostApplication?.localizedName == "Gemini" else {
+        return false
+    }
+    let keyIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
+    if keyIdle < idleThreshold {
+        return true
+    }
+    return false
+}
+
 struct SidebarChat {
     let id: String
     let label: String
@@ -166,6 +213,13 @@ func getGeminiWindows() -> [AXUIElement] {
 
 // 解析命令行参数与环境变量
 var interval: Double = 1.0
+var idleThreshold: TimeInterval = {
+    if let env = ProcessInfo.processInfo.environment["GEMINI_IDLE_SECONDS"],
+       let val = Double(env), val >= 0 {
+        return val
+    }
+    return 5.0
+}()
 var appPolicy: AppPolicy = {
     if let env = ProcessInfo.processInfo.environment["GEMINI_APP_POLICY"]?.lowercased(),
        let parsed = AppPolicy(rawValue: env) {
@@ -178,7 +232,7 @@ let args = Array(CommandLine.arguments.dropFirst())
 var i = 0
 while i < args.count {
     let arg = args[i]
-    if arg == "--app-policy" || arg == "-p", i + 1 < args.count {
+    if (arg == "--app-policy" || arg == "-p"), i + 1 < args.count {
         if let parsed = AppPolicy(rawValue: args[i + 1].lowercased()) {
             appPolicy = parsed
         }
@@ -188,6 +242,17 @@ while i < args.count {
         let val = String(arg.dropFirst("--app-policy=".count)).lowercased()
         if let parsed = AppPolicy(rawValue: val) {
             appPolicy = parsed
+        }
+    } else if arg == "--idle-seconds", i + 1 < args.count {
+        if let val = Double(args[i + 1]), val >= 0 {
+            idleThreshold = val
+        }
+        i += 2
+        continue
+    } else if arg.hasPrefix("--idle-seconds=") {
+        let valStr = String(arg.dropFirst("--idle-seconds=".count))
+        if let val = Double(valStr), val >= 0 {
+            idleThreshold = val
         }
     } else if let val = Double(arg), val > 0 {
         interval = val
@@ -201,7 +266,7 @@ var cooldownUntil: [String: Date] = [:]
 let trusted = AXIsProcessTrusted()
 let initialWindows = getGeminiWindows()
 
-print("[gemini_auto_allow] AXIsProcessTrusted=\(trusted), Gemini窗口数=\(initialWindows.count), 多会话自动切换=已开启, App授权策略=\(appPolicy.rawValue), 轮询间隔=\(interval)s")
+print("[gemini_auto_allow] AXIsProcessTrusted=\(trusted), Gemini窗口数=\(initialWindows.count), 多会话自动切换=已开启(防打断空闲阈值=\(idleThreshold)s), App授权策略=\(appPolicy.rawValue), 轮询间隔=\(interval)s")
 if !trusted {
     fputs("[gemini_auto_allow] 警告: 当前终端尚未获得辅助功能权限，请按 ⌘Q 完全重启终端后再运行。\n", stderr)
 }
@@ -214,7 +279,7 @@ while true {
     let windows = getGeminiWindows()
     var clickedAny = false
 
-    // 1. 优先检查所有已打开窗口的当前视图
+    // 1. 优先检查所有已打开窗口的当前视图（不切会话，直接点）
     for win in windows {
         if let clicked = findAndClickAllow(win, appPolicy: appPolicy) {
             print("[\(df.string(from: Date()))] 已自动点击: \(clicked)")
@@ -225,10 +290,14 @@ while true {
         }
     }
 
-    // 2. 若当前视图无待审批按钮，再巡检侧边栏带 Needs attention 的后台会话
-    if !clickedAny {
+    // 2. 若当前视图无待审批按钮，仅在用户未在 Gemini 打字且无未发送草稿时，巡检后台会话
+    if !clickedAny && !isUserInteractingWithGemini(idleThreshold: idleThreshold) {
         let now = Date()
         for win in windows {
+            if hasDraftInComposeBox(win) {
+                continue
+            }
+
             var pendingChats: [SidebarChat] = []
             findNeedsAttentionChats(win, results: &pendingChats)
 
