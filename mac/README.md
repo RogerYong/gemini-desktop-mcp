@@ -150,3 +150,7 @@ Gemini Mac 客户端在执行本地工具调用时会弹出 `Cancel` / `Allow` �
 chmod +x mac/gemini_auto_allow.sh
 ./mac/gemini_auto_allow.sh
 ```
+
+可选参数与环境变量：
+- `--app-policy always|once|off`（或环境变量 `GEMINI_APP_POLICY`）：控制 Computer use 第三方 App 授权弹窗（`Let Gemini work with ...?`）的点击策略，默认 `always`（点击 `Always allow`），可改为 `once`（点击 `Allow once`）或 `off`（不自动处理此类弹窗）。
+- 轮询间隔（秒），默认 `1.0`：例如 `./mac/gemini_auto_allow.sh --app-policy once 0.8`。

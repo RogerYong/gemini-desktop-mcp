@@ -1,6 +1,12 @@
 import Cocoa
 import ApplicationServices
 
+enum AppPolicy: String {
+    case always
+    case once
+    case off
+}
+
 func getStringAttr(_ element: AXUIElement, _ attr: String) -> String? {
     var value: AnyObject?
     let err = AXUIElementCopyAttributeValue(element, attr as CFString, &value)
@@ -8,6 +14,15 @@ func getStringAttr(_ element: AXUIElement, _ attr: String) -> String? {
         return str
     }
     return nil
+}
+
+func isElementEnabled(_ element: AXUIElement) -> Bool {
+    var value: AnyObject?
+    let err = AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &value)
+    if err == .success, let enabled = value as? Bool {
+        return enabled
+    }
+    return true
 }
 
 func getChildren(_ element: AXUIElement) -> [AXUIElement] {
@@ -19,13 +34,7 @@ func getChildren(_ element: AXUIElement) -> [AXUIElement] {
     return []
 }
 
-func isAllowButton(_ element: AXUIElement) -> String? {
-    guard let role = getStringAttr(element, kAXRoleAttribute), role == kAXButtonRole else {
-        return nil
-    }
-    if let ident = getStringAttr(element, kAXIdentifierAttribute), ident == "tab_stop_Allow" {
-        return "Allow(id)"
-    }
+func matchLabel(_ element: AXUIElement, targets: [String], prefixes: [String] = []) -> String? {
     let candidates = [
         getStringAttr(element, kAXTitleAttribute) ?? "",
         getStringAttr(element, kAXDescriptionAttribute) ?? "",
@@ -33,18 +42,68 @@ func isAllowButton(_ element: AXUIElement) -> String? {
     ]
     for c in candidates {
         let trimmed = c.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed == "Allow" || trimmed == "允许" ||
-           trimmed.hasPrefix("Allow,") || trimmed.hasPrefix("允许,") {
+        if trimmed.isEmpty { continue }
+        if targets.contains(trimmed) {
             return trimmed
+        }
+        for p in prefixes {
+            if trimmed.hasPrefix(p) {
+                return trimmed
+            }
         }
     }
     return nil
 }
 
-func findAndClickAllow(_ element: AXUIElement, depth: Int = 0) -> String? {
+func isApprovalButton(_ element: AXUIElement, appPolicy: AppPolicy) -> String? {
+    guard let role = getStringAttr(element, kAXRoleAttribute), role == kAXButtonRole else {
+        return nil
+    }
+    guard isElementEnabled(element) else {
+        return nil
+    }
+
+    // 1. 单次工具调用审批按钮：Allow / 允许
+    if let ident = getStringAttr(element, kAXIdentifierAttribute), ident == "tab_stop_Allow" {
+        return "Allow(id)"
+    }
+    if let label = matchLabel(
+        element,
+        targets: ["Allow", "允许"],
+        prefixes: ["Allow,", "允许,"]
+    ) {
+        return label
+    }
+
+    // 2. Computer use 第三方 App 授权卡片：Always allow / Allow once
+    switch appPolicy {
+    case .always:
+        if let label = matchLabel(
+            element,
+            targets: ["Always allow", "始终允许", "总是允许"],
+            prefixes: ["Always allow,", "始终允许,", "总是允许,"]
+        ) {
+            return label
+        }
+    case .once:
+        if let label = matchLabel(
+            element,
+            targets: ["Allow once", "允许一次"],
+            prefixes: ["Allow once,", "允许一次,"]
+        ) {
+            return label
+        }
+    case .off:
+        break
+    }
+
+    return nil
+}
+
+func findAndClickAllow(_ element: AXUIElement, appPolicy: AppPolicy, depth: Int = 0) -> String? {
     if depth > 60 { return nil }
 
-    if let label = isAllowButton(element) {
+    if let label = isApprovalButton(element, appPolicy: appPolicy) {
         let res = AXUIElementPerformAction(element, kAXPressAction as CFString)
         if res == .success {
             return label
@@ -52,7 +111,7 @@ func findAndClickAllow(_ element: AXUIElement, depth: Int = 0) -> String? {
     }
 
     for child in getChildren(element) {
-        if let clicked = findAndClickAllow(child, depth: depth + 1) {
+        if let clicked = findAndClickAllow(child, appPolicy: appPolicy, depth: depth + 1) {
             return clicked
         }
     }
@@ -105,14 +164,44 @@ func getGeminiWindows() -> [AXUIElement] {
     return allWindows
 }
 
-let interval = Double(CommandLine.arguments.dropFirst().first ?? "1.0") ?? 1.0
+// 解析命令行参数与环境变量
+var interval: Double = 1.0
+var appPolicy: AppPolicy = {
+    if let env = ProcessInfo.processInfo.environment["GEMINI_APP_POLICY"]?.lowercased(),
+       let parsed = AppPolicy(rawValue: env) {
+        return parsed
+    }
+    return .always
+}()
+
+let args = Array(CommandLine.arguments.dropFirst())
+var i = 0
+while i < args.count {
+    let arg = args[i]
+    if arg == "--app-policy" || arg == "-p", i + 1 < args.count {
+        if let parsed = AppPolicy(rawValue: args[i + 1].lowercased()) {
+            appPolicy = parsed
+        }
+        i += 2
+        continue
+    } else if arg.hasPrefix("--app-policy=") {
+        let val = String(arg.dropFirst("--app-policy=".count)).lowercased()
+        if let parsed = AppPolicy(rawValue: val) {
+            appPolicy = parsed
+        }
+    } else if let val = Double(arg), val > 0 {
+        interval = val
+    }
+    i += 1
+}
+
 let nonApprovalCooldown: TimeInterval = 15.0
 var cooldownUntil: [String: Date] = [:]
 
 let trusted = AXIsProcessTrusted()
 let initialWindows = getGeminiWindows()
 
-print("[gemini_auto_allow] AXIsProcessTrusted=\(trusted), Gemini窗口数=\(initialWindows.count), 多会话自动切换=已开启, 轮询间隔=\(interval)s")
+print("[gemini_auto_allow] AXIsProcessTrusted=\(trusted), Gemini窗口数=\(initialWindows.count), 多会话自动切换=已开启, App授权策略=\(appPolicy.rawValue), 轮询间隔=\(interval)s")
 if !trusted {
     fputs("[gemini_auto_allow] 警告: 当前终端尚未获得辅助功能权限，请按 ⌘Q 完全重启终端后再运行。\n", stderr)
 }
@@ -127,7 +216,7 @@ while true {
 
     // 1. 优先检查所有已打开窗口的当前视图
     for win in windows {
-        if let clicked = findAndClickAllow(win) {
+        if let clicked = findAndClickAllow(win, appPolicy: appPolicy) {
             print("[\(df.string(from: Date()))] 已自动点击: \(clicked)")
             fflush(stdout)
             clickedAny = true
@@ -136,7 +225,7 @@ while true {
         }
     }
 
-    // 2. 若当前视图无 Allow，再巡检侧边栏带 Needs attention 的后台会话
+    // 2. 若当前视图无待审批按钮，再巡检侧边栏带 Needs attention 的后台会话
     if !clickedAny {
         let now = Date()
         for win in windows {
@@ -150,7 +239,7 @@ while true {
                 let pressRes = AXUIElementPerformAction(chat.element, kAXPressAction as CFString)
                 if pressRes == .success {
                     Thread.sleep(forTimeInterval: 0.35)
-                    if let clicked = findAndClickAllow(win) {
+                    if let clicked = findAndClickAllow(win, appPolicy: appPolicy) {
                         let preview = String(chat.label.prefix(24))
                         print("[\(df.string(from: Date()))] 已切换至「\(preview)」并自动点击: \(clicked)")
                         fflush(stdout)
