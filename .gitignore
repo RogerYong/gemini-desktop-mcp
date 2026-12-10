@@ -21,3 +21,8 @@ logs/
 
 # installed-binary sidecar (rewritten by fetch-mcp-auth-proxy.ps1)
 mcp-auth-proxy.exe.version.json
+
+# macOS 本地编译产物
+mac/gemini_auto_allow
+*.dSYM
+.DS_Store

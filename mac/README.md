@@ -87,19 +87,19 @@ command -v desktop-commander cua-driver
 
 ## 第三步：在 Gemini Mac 客户端接入 Local MCP
 
-打开 Gemini Mac 客户端的 **Settings → Connected Apps → [Custom Connected Apps](https://support.google.com/gemini/answer/17209137?hl=en&co=GENIE.Platform%3DDesktop)**，切换至 **Local MCP** 标签页，依次新增两个服务：
+打开 Gemini 客户端的 **Connected Apps → [Custom Connected Apps](https://support.google.com/gemini/answer/17209137?hl=en&co=GENIE.Platform%3DDesktop)**（注：不同客户端版本入口位置可能不同，部分版本在主界面账户菜单或网页端设置中，桌面版 `Settings` 面板内未必展示 `Allow full file access` 开关），切换至 **Local MCP** 标签页，依次新增两个服务：
 
 ### 3.1 Desktop Commander
 - **Name**：`desktop-commander`
 - **Description**：`Local file operations and terminal commands`
 - **Command**：`/opt/homebrew/bin/desktop-commander`（以 `command -v desktop-commander` 实际输出为准；若不想全局安装，也可使用 `npx -y @wonderwhy-er/desktop-commander@0.3.5 --no-onboarding`）
-- **Allow full file access**：初始建议保持**不勾选**（限制在已授权的 Connected Folders 内），确需跨目录操作时再开启。
+- **文件访问权限**：若表单中出现 `Allow full file access` 开关，初始建议保持**不勾选**，后续统一通过第四步的 `allowedDirectories` 白名单控制范围。
 
 ### 3.2 Cua Driver
 - **Name**：`cua-driver`
 - **Description**：`macOS GUI screen and mouse/keyboard control`
 - **Command**：`/Users/<username>/.local/bin/cua-driver mcp`（以 `command -v cua-driver` 实际输出为准，注意末尾带 `mcp` 参数）
-- **Allow full file access**：无需勾选。
+- **文件访问权限**：无需勾选全盘访问（如界面有该开关）。
 
 ---
 
@@ -135,3 +135,18 @@ command -v desktop-commander cua-driver
 | 首次启动 `desktop-commander` 较慢 | 使用 `npx` 时首次需拉取 npm 包 | 推荐全局安装 `npm install -g @wonderwhy-er/desktop-commander@0.3.5` 并使用绝对路径 |
 | Cua Driver 无法截屏或点击失效 | macOS TCC 权限未生效或进程未重启 | 终端重跑 `cua-driver permissions grant && cua-driver permissions status`，确认 `granted` 后**彻底重启 Gemini Mac App** |
 | `zsh: command not found: #` | 将带 `#` 的注释文本直接粘贴到了交互式 zsh | 去除 `#` 注释行后逐行执行，或直接运行 `bash mac/setup-local.sh` |
+
+---
+
+## 第六步：可选工具 —— 自动点击工具审批弹窗（`gemini_auto_allow`）
+
+Gemini Mac 客户端在执行本地工具调用时会弹出 `Cancel` / `Allow` 审批卡片（无 `Always allow` 选项）。如需在受控环境下自动通过审批，可使用仓库内置的原生 `AXUIElement` 监听脚本：
+
+- **原理**：直接通过 macOS 无障碍树定位 `id=tab_stop_Allow` 按钮并触发 `kAXPressAction`，**不抢占鼠标焦点**，支持多显示器、非全屏及后台被遮挡状态（请勿 `⌘M` 最小化或 `⌘H` 隐藏窗口）。
+- **多会话自动巡检**：当前页面无审批弹窗时，会自动切换至左侧边栏带 `Needs attention` 标记的后台会话处理审批（非审批类提示冷却 15 秒，避免反复切屏）。
+- **权限要求**：在 **系统设置 → 隐私与安全性 → 辅助功能**（macOS 27+ 中文界面为 **设备控制和数据访问**）中为当前终端（如 iTerm2 / Terminal）开启授权，并 `⌘Q` 重启终端。
+
+```bash
+chmod +x mac/gemini_auto_allow.sh
+./mac/gemini_auto_allow.sh
+```
