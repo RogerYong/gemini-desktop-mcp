@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "desktop": {
+      "enabled": true,
+      "command": "cua-driver",
+      "args": [
+        "mcp"
+      ],
+      "transportType": "stdio"
+    },
+    "commander": {
+      "enabled": true,
+      "command": "npx",
+      "args": [
+        "-y",
+        "@wonderwhy-er/desktop-commander@0.3.5",
+        "--no-onboarding"
+      ],
+      "transportType": "stdio"
+    }
+  }
+}

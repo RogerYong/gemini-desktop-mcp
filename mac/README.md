@@ -159,16 +159,24 @@ chmod +x mac/gemini_auto_allow.sh
 
 ---
 
-## 第七步：进阶 —— 绕过宿主 App Sandbox（`dc-bridge` 本地回环桥接）
+## 第七步：进阶 —— 绕过宿主 App Sandbox（`mcp-proxy` 本地代理，与 Windows 端一致）
 
 Gemini Mac 客户端通过 `stdio` 直接拉起的 Local MCP 子进程会继承宿主 App 的 macOS App Sandbox，导致部分依赖系统 `trustd` / `securityd` Mach IPC 或受限系统调用的工具报错（例如 macOS cgo 编译的 Go CLI 报 `x509: OSStatus -26276`，或 `ps` 报 `Operation not permitted`）。
 
-如遇到此类问题，可通过仓库内置的零依赖 `127.0.0.1` 桥接让真正执行命令的 `desktop-commander` 脱离 Gemini 进程树：
+如遇到此类问题，可用与 `windows/` 相同的 **`mcp-proxy`** 让真正执行命令的服务脱离 Gemini 进程树：
 
-1. **在沙盒外终端（iTerm / Terminal）启动服务端**（监听 `127.0.0.1:18765`）：
+1. **安装 `mcp-proxy`**：
    ```bash
-   node mac/dc-bridge-server.mjs
+   uv tool install mcp-proxy
    ```
-2. **在 Gemini 客户端中将 `desktop-commander` 的启动命令改为桥接客户端**：
-   - **Command**：`/opt/homebrew/bin/node /Users/<username>/code/personal/gemini-desktop-mcp/mac/dc-bridge-client.mjs`（可通过 `DC_BRIDGE_PORT` 自定义端口）。
-3. 此时 Gemini 子进程仅负责 `stdio ↔ 127.0.0.1` 转发，所有命令均在终端的无沙盒用户态进程中执行。
+2. **在沙盒外终端（iTerm / Terminal）启动 `mcp-proxy`**（读取 `mac/servers.json`，监听 `127.0.0.1:8080`）：
+   ```bash
+   chmod +x mac/start-proxy.sh
+   ./mac/start-proxy.sh
+   ```
+3. **在 Gemini 客户端接入**：
+   - 若客户端支持直接填写本地 StreamableHTTP 地址：填入 `http://127.0.0.1:8080/servers/commander/mcp`；
+   - 若仅支持 `stdio` 启动命令，使用 `mcp-proxy` 客户端模式转发即可：
+     ```text
+     /Users/<username>/.local/bin/mcp-proxy --transport streamablehttp http://127.0.0.1:8080/servers/commander/mcp
+     ```
