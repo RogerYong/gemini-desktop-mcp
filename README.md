@@ -18,6 +18,7 @@ Gemini Mac 桌面端已内置基础的本地文件读写、命令执行与 Compu
 | 对比维度 | Gemini 客户端内置能力 | 仓库 MCP（Desktop Commander / Cua Driver） |
 | --- | --- | --- |
 | **目录与进程边界** | 严格受限于当前挂载的 Connected Folders 与沙盒环境 | `desktop-commander` 可配置 `allowedDirectories` 跨目录操作，支持持久化交互式终端（REPL / 日志流） |
+| **沙盒与登录态限制** | 内置命令运行在应用沙盒内，部分依赖本地登录态、系统凭据或受限系统调用的 CLI / Skill 会被拦截 | 以本机用户态运行，完整继承当前用户的环境变量、SSH/CLI 登录态与本地凭据，无客户端沙盒拦截 |
 | **GUI 控制机制** | 侧重截屏与坐标点击，单步交互往返较多 | `cua-driver` 直连原生无障碍树（可读取后台被遮挡窗口），支持 `run_steps`/`run_script` 批量编排、菜单栏调用与浏览器 CDP 控制 |
 | **跨端远程控制** | 仅限当前本机 Mac 客户端内使用 | 配合 `windows/` Remote MCP 方案，可从 Web / 移动端 / Mac 远程操控另一台主机 |
 
