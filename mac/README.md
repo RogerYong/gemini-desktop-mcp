@@ -156,3 +156,19 @@ chmod +x mac/gemini_auto_allow.sh
 - `--app-policy always|once|off`（或环境变量 `GEMINI_APP_POLICY`）：控制 Computer use 第三方 App 授权弹窗（`Let Gemini work with ...?`）的点击策略，默认 `always`（点击 `Always allow`），可改为 `once`（点击 `Allow once`）或 `off`（不自动处理此类弹窗）。
 - `--idle-seconds <秒>`（或环境变量 `GEMINI_IDLE_SECONDS`）：在 Gemini 前台停止键盘输入多少秒后才允许自动切会话，默认 `5.0`。
 - 轮询间隔（秒），默认 `1.0`：例如 `./mac/gemini_auto_allow.sh --app-policy once 0.8`。
+
+---
+
+## 第七步：进阶 —— 绕过宿主 App Sandbox（`dc-bridge` 本地回环桥接）
+
+Gemini Mac 客户端通过 `stdio` 直接拉起的 Local MCP 子进程会继承宿主 App 的 macOS App Sandbox，导致部分依赖系统 `trustd` / `securityd` Mach IPC 或受限系统调用的工具报错（例如 macOS cgo 编译的 Go CLI 报 `x509: OSStatus -26276`，或 `ps` 报 `Operation not permitted`）。
+
+如遇到此类问题，可通过仓库内置的零依赖 `127.0.0.1` 桥接让真正执行命令的 `desktop-commander` 脱离 Gemini 进程树：
+
+1. **在沙盒外终端（iTerm / Terminal）启动服务端**（监听 `127.0.0.1:18765`）：
+   ```bash
+   node mac/dc-bridge-server.mjs
+   ```
+2. **在 Gemini 客户端中将 `desktop-commander` 的启动命令改为桥接客户端**：
+   - **Command**：`/opt/homebrew/bin/node /Users/<username>/code/personal/gemini-desktop-mcp/mac/dc-bridge-client.mjs`（可通过 `DC_BRIDGE_PORT` 自定义端口）。
+3. 此时 Gemini 子进程仅负责 `stdio ↔ 127.0.0.1` 转发，所有命令均在终端的无沙盒用户态进程中执行。
