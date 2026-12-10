@@ -157,6 +157,13 @@ chmod +x mac/gemini_auto_allow.sh
 - `--idle-seconds <秒>`（或环境变量 `GEMINI_IDLE_SECONDS`）：在 Gemini 前台停止键盘输入多少秒后才允许自动切会话，默认 `5.0`。
 - 轮询间隔（秒），默认 `1.0`：例如 `./mac/gemini_auto_allow.sh --app-policy once 0.8`。
 
+### 防合盖休眠 / 锁屏挂机建议
+
+macOS 锁屏或合盖休眠后图形会话会挂起，导致 `AXUIElement` 无法点击。如需长时间挂机：
+- **有外接显示器**：接通电源并连接外接显示器，使用原生合盖模式（Clamshell Mode）即可保持唤醒；在 **系统设置 → 锁定屏幕** 中调长关闭显示器时间。
+- **无外接显示器（Amphetamine）**：安装 App Store 免费的 **Amphetamine**，开启会话后**取消勾选「当显示器关闭时允许系统睡眠」（Allow system sleep when display is closed）**，并保持接通电源。
+- **命令行临时方案**：`sudo pmset -a disablesleep 1`（**不用或装包前务必执行 `sudo pmset -a disablesleep 0` 恢复**）。
+
 ---
 
 ## 第七步：进阶 —— 绕过宿主 App Sandbox（`mcp-proxy` 本地代理，与 Windows 端一致）
