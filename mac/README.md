@@ -144,6 +144,7 @@ Gemini Mac 客户端在执行本地工具调用时会弹出 `Cancel` / `Allow` �
 
 - **原理**：直接通过 macOS 无障碍树定位 `id=tab_stop_Allow` 按钮并触发 `kAXPressAction`，**不抢占鼠标焦点**，支持多显示器、非全屏及后台被遮挡状态（请勿 `⌘M` 最小化或 `⌘H` 隐藏窗口，也不要将其他 App 设为原生全屏 Space 覆盖 Gemini）。
 - **多会话自动巡检与防打断**：当前页面无审批弹窗时，会自动切换至左侧边栏带 `Needs attention` 标记的后台会话处理审批（非审批类提示冷却 15 秒）；若检测到你正在 Gemini 内打字（默认 5 秒内有键盘输入）或输入框有未发送草稿，会暂停切屏，避免打断输入。
+- **额度用完 / 会话异常自动暂停**：检测到 `Limit reached` / `You've reached your ...` 或 `Something went wrong`（`Try again` + `Go back`）时，会自动暂停点击 `Allow` 并跳过异常会话（冷却 60 秒），避免在失效会话上反复触发审批。
 - **权限要求**：在 **系统设置 → 隐私与安全性 → 辅助功能**（macOS 27+ 中文界面为 **设备控制和数据访问**）中为当前终端（如 iTerm2 / Terminal）开启授权，并 `⌘Q` 重启终端。
 
 ```bash

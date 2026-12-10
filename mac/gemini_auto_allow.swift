@@ -59,6 +59,51 @@ func matchLabel(_ element: AXUIElement, targets: [String], prefixes: [String] = 
     return nil
 }
 
+// 检测当前窗口是否出现“额度用完”或“会话异常结束（Something went wrong + Try again）”
+// 使用短文本精确/前缀匹配及按钮组合，避免被普通对话内容误触发
+func detectPauseReason(_ element: AXUIElement, depth: Int = 0, state: inout (hasTryAgainBtn: Bool, hasGoBackBtn: Bool, reason: String?)) {
+    if depth > 45 || state.reason != nil { return }
+
+    let role = getStringAttr(element, kAXRoleAttribute) ?? ""
+    if role == kAXButtonRole {
+        if let label = matchLabel(element, targets: ["Try again", "重试"]) {
+            state.hasTryAgainBtn = true
+            _ = label
+        } else if matchLabel(element, targets: ["Go back", "返回"]) != nil {
+            state.hasGoBackBtn = true
+        }
+        if state.hasTryAgainBtn && state.hasGoBackBtn {
+            state.reason = "会话异常结束 (Something went wrong)"
+            return
+        }
+    } else if role == kAXStaticTextRole {
+        let raw = (getStringAttr(element, kAXValueAttribute) ?? getStringAttr(element, kAXTitleAttribute) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !raw.isEmpty && raw.count <= 180 {
+            if raw == "Limit reached" ||
+               raw.hasPrefix("You've reached your") ||
+               raw.hasPrefix("You reached your") ||
+               raw.hasPrefix("The session ended unexpectedly.") ||
+               raw.hasPrefix("已达到使用上限") ||
+               raw.hasPrefix("额度已用完") {
+                state.reason = raw
+                return
+            }
+        }
+    }
+
+    for child in getChildren(element) {
+        detectPauseReason(child, depth: depth + 1, state: &state)
+        if state.reason != nil { return }
+    }
+}
+
+func getWindowPauseReason(_ win: AXUIElement) -> String? {
+    var state: (hasTryAgainBtn: Bool, hasGoBackBtn: Bool, reason: String?) = (false, false, nil)
+    detectPauseReason(win, state: &state)
+    return state.reason
+}
+
 func isApprovalButton(_ element: AXUIElement, appPolicy: AppPolicy) -> String? {
     guard let role = getStringAttr(element, kAXRoleAttribute), role == kAXButtonRole else {
         return nil
@@ -261,12 +306,14 @@ while i < args.count {
 }
 
 let nonApprovalCooldown: TimeInterval = 15.0
+let brokenChatCooldown: TimeInterval = 60.0
 var cooldownUntil: [String: Date] = [:]
+var lastLoggedPauseReason: String?
 
 let trusted = AXIsProcessTrusted()
 let initialWindows = getGeminiWindows()
 
-print("[gemini_auto_allow] AXIsProcessTrusted=\(trusted), Gemini窗口数=\(initialWindows.count), 多会话自动切换=已开启(防打断空闲阈值=\(idleThreshold)s), App授权策略=\(appPolicy.rawValue), 轮询间隔=\(interval)s")
+print("[gemini_auto_allow] AXIsProcessTrusted=\(trusted), Gemini窗口数=\(initialWindows.count), 多会话自动切换=已开启(防打断=\(idleThreshold)s, 异常/限额自动暂停), App授权策略=\(appPolicy.rawValue), 轮询间隔=\(interval)s")
 if !trusted {
     fputs("[gemini_auto_allow] 警告: 当前终端尚未获得辅助功能权限，请按 ⌘Q 完全重启终端后再运行。\n", stderr)
 }
@@ -278,10 +325,16 @@ df.dateFormat = "HH:mm:ss"
 while true {
     let windows = getGeminiWindows()
     var clickedAny = false
+    var activePauseReason: String?
 
-    // 1. 优先检查所有已打开窗口的当前视图（不切会话，直接点）
+    // 1. 优先检查所有已打开窗口的当前视图（若当前视图已报额度上限或会话异常，则暂停点击 Allow）
     for win in windows {
+        if let pauseReason = getWindowPauseReason(win) {
+            activePauseReason = pauseReason
+            continue
+        }
         if let clicked = findAndClickAllow(win, appPolicy: appPolicy) {
+            lastLoggedPauseReason = nil
             print("[\(df.string(from: Date()))] 已自动点击: \(clicked)")
             fflush(stdout)
             clickedAny = true
@@ -290,8 +343,18 @@ while true {
         }
     }
 
-    // 2. 若当前视图无待审批按钮，仅在用户未在 Gemini 打字且无未发送草稿时，巡检后台会话
-    if !clickedAny && !isUserInteractingWithGemini(idleThreshold: idleThreshold) {
+    if let reason = activePauseReason, !clickedAny {
+        if lastLoggedPauseReason != reason {
+            print("[\(df.string(from: Date()))] 检测到「\(reason)」，已暂停自动点击 Allow（恢复或切走后自动继续）")
+            fflush(stdout)
+            lastLoggedPauseReason = reason
+        }
+    } else if activePauseReason == nil {
+        lastLoggedPauseReason = nil
+    }
+
+    // 2. 若当前视图无待审批按钮（且未处于限额/异常暂停），在用户未打字且无草稿时巡检后台会话
+    if !clickedAny && activePauseReason == nil && !isUserInteractingWithGemini(idleThreshold: idleThreshold) {
         let now = Date()
         for win in windows {
             if hasDraftInComposeBox(win) {
@@ -308,6 +371,13 @@ while true {
                 let pressRes = AXUIElementPerformAction(chat.element, kAXPressAction as CFString)
                 if pressRes == .success {
                     Thread.sleep(forTimeInterval: 0.35)
+                    if let pauseReason = getWindowPauseReason(win) {
+                        let preview = String(chat.label.prefix(24))
+                        print("[\(df.string(from: Date()))] 会话「\(preview)」处于「\(pauseReason)」，跳过并冷却 60s")
+                        fflush(stdout)
+                        cooldownUntil[chat.id] = Date().addingTimeInterval(brokenChatCooldown)
+                        continue
+                    }
                     if let clicked = findAndClickAllow(win, appPolicy: appPolicy) {
                         let preview = String(chat.label.prefix(24))
                         print("[\(df.string(from: Date()))] 已切换至「\(preview)」并自动点击: \(clicked)")
