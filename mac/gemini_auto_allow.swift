@@ -222,10 +222,19 @@ func isUserInteractingWithGemini(idleThreshold: TimeInterval) -> Bool {
 struct SidebarChat {
     let id: String
     let label: String
+    let isNeedsAttention: Bool
     let element: AXUIElement
 }
 
-func findNeedsAttentionChats(_ element: AXUIElement, depth: Int = 0, results: inout [SidebarChat]) {
+func normalizeChatTitle(_ text: String) -> String {
+    var s = text
+    for suffix in [", Needs attention", ", 需要注意", ", In progress", ", 进行中", ", Pinned", ", 已置顶"] {
+        s = s.replacingOccurrences(of: suffix, with: "")
+    }
+    return s.trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+func findPendingSidebarChats(_ element: AXUIElement, depth: Int = 0, results: inout [SidebarChat]) {
     if depth > 25 { return }
 
     if let role = getStringAttr(element, kAXRoleAttribute), role == kAXButtonRole,
@@ -234,18 +243,17 @@ func findNeedsAttentionChats(_ element: AXUIElement, depth: Int = 0, results: in
         let title = getStringAttr(element, kAXTitleAttribute) ?? ""
         let desc = getStringAttr(element, kAXDescriptionAttribute) ?? ""
         let text = !title.isEmpty ? title : desc
-        if text.contains("Needs attention") || text.contains("需要注意") {
-            let shortName = text
-                .replacingOccurrences(of: ", Needs attention", with: "")
-                .replacingOccurrences(of: ", 需要注意", with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            results.append(SidebarChat(id: ident, label: shortName, element: element))
+        let needsAttention = text.contains("Needs attention") || text.contains("需要注意")
+        let inProgress = text.contains("In progress") || text.contains("进行中")
+        if needsAttention || inProgress {
+            let shortName = normalizeChatTitle(text)
+            results.append(SidebarChat(id: ident, label: shortName, isNeedsAttention: needsAttention, element: element))
             return
         }
     }
 
     for child in getChildren(element) {
-        findNeedsAttentionChats(child, depth: depth + 1, results: &results)
+        findPendingSidebarChats(child, depth: depth + 1, results: &results)
     }
 }
 
@@ -315,6 +323,7 @@ while i < args.count {
 }
 
 let nonApprovalCooldown: TimeInterval = 15.0
+let inProgressCooldown: TimeInterval = 20.0
 let brokenChatCooldown: TimeInterval = 60.0
 var cooldownUntil: [String: Date] = [:]
 var lastLoggedPauseReason: String?
@@ -390,10 +399,16 @@ while true {
                 continue
             }
 
+            let winTitle = getStringAttr(win, kAXTitleAttribute) ?? ""
             var pendingChats: [SidebarChat] = []
-            findNeedsAttentionChats(win, results: &pendingChats)
+            findPendingSidebarChats(win, results: &pendingChats)
+            // 优先巡检明确标记 Needs attention 的会话，其次巡检 In progress（部分等待审批卡片在 AX 中仍显示为 In progress）
+            pendingChats.sort { $0.isNeedsAttention && !$1.isNeedsAttention }
 
             for chat in pendingChats {
+                if !chat.label.isEmpty && (winTitle == "Gemini — \(chat.label)" || winTitle == chat.label) {
+                    continue
+                }
                 if let until = cooldownUntil[chat.id], now < until {
                     continue
                 }
@@ -415,8 +430,9 @@ while true {
                         runLoopSleep(1.5)
                         break
                     } else {
-                        // 非审批类 Needs attention（如等待文字回复），冷却 15 秒避免反复切屏
-                        cooldownUntil[chat.id] = Date().addingTimeInterval(nonApprovalCooldown)
+                        // 非审批类（如等待文字回复或仍在生成中），冷却避免反复切屏
+                        let cd = chat.isNeedsAttention ? nonApprovalCooldown : inProgressCooldown
+                        cooldownUntil[chat.id] = Date().addingTimeInterval(cd)
                     }
                 }
             }
