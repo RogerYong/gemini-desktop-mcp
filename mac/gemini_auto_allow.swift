@@ -71,47 +71,28 @@ func matchLabel(_ element: AXUIElement, targets: [String], prefixes: [String] = 
     return nil
 }
 
-// 检测当前窗口是否出现“额度用完”或“会话异常结束（Something went wrong + Try again）”
-func detectPauseReason(_ element: AXUIElement, depth: Int = 0, state: inout (hasTryAgainBtn: Bool, hasGoBackBtn: Bool, reason: String?)) {
-    if depth > 45 || state.reason != nil { return }
-
-    let role = getStringAttr(element, kAXRoleAttribute) ?? ""
-    if role == kAXButtonRole {
-        if matchLabel(element, targets: ["Try again", "重试"]) != nil {
-            state.hasTryAgainBtn = true
-        } else if matchLabel(element, targets: ["Go back", "返回"]) != nil {
-            state.hasGoBackBtn = true
-        }
-        if state.hasTryAgainBtn && state.hasGoBackBtn {
-            state.reason = "会话异常结束 (Something went wrong)"
-            return
-        }
-    } else if role == kAXStaticTextRole {
-        let raw = (getStringAttr(element, kAXValueAttribute) ?? getStringAttr(element, kAXTitleAttribute) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !raw.isEmpty && raw.count <= 180 {
-            if raw == "Limit reached" ||
-               raw.hasPrefix("You've reached your") ||
-               raw.hasPrefix("You reached your") ||
-               raw.hasPrefix("The session ended unexpectedly.") ||
-               raw.hasPrefix("已达到使用上限") ||
-               raw.hasPrefix("额度已用完") {
-                state.reason = raw
-                return
-            }
-        }
-    }
-
-    for child in getChildren(element) {
-        detectPauseReason(child, depth: depth + 1, state: &state)
-        if state.reason != nil { return }
-    }
+struct SidebarChat {
+    let id: String
+    let label: String
+    let isNeedsAttention: Bool
+    let element: AXUIElement
 }
 
-func getWindowPauseReason(_ win: AXUIElement) -> String? {
-    var state: (hasTryAgainBtn: Bool, hasGoBackBtn: Bool, reason: String?) = (false, false, nil)
-    detectPauseReason(win, state: &state)
-    return state.reason
+struct WindowScanResult {
+    var pauseReason: String?
+    var hasTryAgainBtn = false
+    var hasGoBackBtn = false
+    var allowButton: (element: AXUIElement, label: String)?
+    var hasDraft = false
+    var pendingChats: [SidebarChat] = []
+}
+
+func normalizeChatTitle(_ text: String) -> String {
+    var s = text
+    for suffix in [", Needs attention", ", 需要注意", ", In progress", ", 进行中", ", Pinned", ", 已置顶"] {
+        s = s.replacingOccurrences(of: suffix, with: "")
+    }
+    return s.trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
 func isApprovalButton(_ element: AXUIElement, appPolicy: AppPolicy) -> String? {
@@ -159,53 +140,116 @@ func isApprovalButton(_ element: AXUIElement, appPolicy: AppPolicy) -> String? {
     return nil
 }
 
-func findAndClickAllow(_ element: AXUIElement, appPolicy: AppPolicy, depth: Int = 0) -> String? {
-    if depth > 60 { return nil }
+// 单次遍历收集窗口状态（替代原先 4 次全树遍历，大幅降低对 Gemini 主线程的 AX IPC 卡顿）
+func scanWindow(
+    _ element: AXUIElement,
+    appPolicy: AppPolicy,
+    depth: Int = 0,
+    inSidebar: Bool = false,
+    scanSidebar: Bool = true,
+    result: inout WindowScanResult
+) {
+    if depth > 55 { return }
 
-    if let label = isApprovalButton(element, appPolicy: appPolicy) {
-        let res = AXUIElementPerformAction(element, kAXPressAction as CFString)
-        if res == .success {
-            return label
-        }
+    let role = getStringAttr(element, kAXRoleAttribute) ?? ""
+
+    // 跳过不可能包含审批按钮/输入框/会话列表的子树
+    if role == kAXMenuBarRole || role == "AXToolbar" || role == kAXScrollBarRole || role == kAXImageRole || role == "AXLink" {
+        return
     }
 
-    for child in getChildren(element) {
-        if let clicked = findAndClickAllow(child, appPolicy: appPolicy, depth: depth + 1) {
-            return clicked
-        }
-    }
-    return nil
-}
-
-func hasDraftInComposeBox(_ element: AXUIElement, depth: Int = 0) -> Bool {
-    if depth > 25 { return false }
-
-    if let role = getStringAttr(element, kAXRoleAttribute), role == kAXTextAreaRole {
-        let help = getStringAttr(element, kAXHelpAttribute) ?? ""
-        let placeholder = getStringAttr(element, kAXPlaceholderValueAttribute) ?? ""
-        let isComposeBox =
-            help.contains("Enter your prompt") ||
-            help.contains("输入") ||
-            placeholder.contains("What’s next") ||
-            placeholder.contains("Ask Gemini") ||
-            placeholder.contains("问问")
-
-        if isComposeBox {
-            let val = (getStringAttr(element, kAXValueAttribute) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !val.isEmpty && val != placeholder {
-                return true
+    if role == kAXOutlineRole {
+        if scanSidebar {
+            for child in getChildren(element) {
+                scanWindow(child, appPolicy: appPolicy, depth: depth + 1, inSidebar: true, scanSidebar: scanSidebar, result: &result)
             }
-            return false
         }
+        return
+    }
+
+    if inSidebar {
+        if role == kAXButtonRole,
+           let ident = getStringAttr(element, kAXIdentifierAttribute),
+           ident.hasPrefix("sidebar.conversation.") {
+            let title = getStringAttr(element, kAXTitleAttribute) ?? ""
+            let desc = getStringAttr(element, kAXDescriptionAttribute) ?? ""
+            let text = !title.isEmpty ? title : desc
+            let needsAttention = text.contains("Needs attention") || text.contains("需要注意")
+            let inProgress = text.contains("In progress") || text.contains("进行中")
+            if needsAttention || inProgress {
+                let shortName = normalizeChatTitle(text)
+                result.pendingChats.append(SidebarChat(id: ident, label: shortName, isNeedsAttention: needsAttention, element: element))
+            }
+            return
+        }
+        if depth < 25 {
+            for child in getChildren(element) {
+                scanWindow(child, appPolicy: appPolicy, depth: depth + 1, inSidebar: true, scanSidebar: scanSidebar, result: &result)
+            }
+        }
+        return
+    }
+
+    if role == kAXButtonRole {
+        if result.allowButton == nil, let label = isApprovalButton(element, appPolicy: appPolicy) {
+            result.allowButton = (element, label)
+        }
+        if result.pauseReason == nil && depth <= 45 {
+            if matchLabel(element, targets: ["Try again", "重试"]) != nil {
+                result.hasTryAgainBtn = true
+            } else if matchLabel(element, targets: ["Go back", "返回"]) != nil {
+                result.hasGoBackBtn = true
+            }
+            if result.hasTryAgainBtn && result.hasGoBackBtn {
+                result.pauseReason = "会话异常结束 (Something went wrong)"
+            }
+        }
+        return
+    }
+
+    if role == kAXStaticTextRole {
+        if result.pauseReason == nil && depth <= 45 {
+            let raw = (getStringAttr(element, kAXValueAttribute) ?? getStringAttr(element, kAXTitleAttribute) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !raw.isEmpty && raw.count <= 180 {
+                if raw == "Limit reached" ||
+                   raw.hasPrefix("You've reached your") ||
+                   raw.hasPrefix("You reached your") ||
+                   raw.hasPrefix("The session ended unexpectedly.") ||
+                   raw.hasPrefix("已达到使用上限") ||
+                   raw.hasPrefix("额度已用完") {
+                    result.pauseReason = raw
+                }
+            }
+        }
+        return
+    }
+
+    if role == kAXTextAreaRole {
+        if !result.hasDraft && depth <= 25 {
+            let help = getStringAttr(element, kAXHelpAttribute) ?? ""
+            let placeholder = getStringAttr(element, kAXPlaceholderValueAttribute) ?? ""
+            let isComposeBox =
+                help.contains("Enter your prompt") ||
+                help.contains("输入") ||
+                placeholder.contains("What’s next") ||
+                placeholder.contains("Ask Gemini") ||
+                placeholder.contains("问问")
+
+            if isComposeBox {
+                let val = (getStringAttr(element, kAXValueAttribute) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !val.isEmpty && val != placeholder {
+                    result.hasDraft = true
+                }
+            }
+        }
+        return
     }
 
     for child in getChildren(element) {
-        if hasDraftInComposeBox(child, depth: depth + 1) {
-            return true
-        }
+        scanWindow(child, appPolicy: appPolicy, depth: depth + 1, inSidebar: false, scanSidebar: scanSidebar, result: &result)
     }
-    return false
 }
 
 func isUserInteractingWithGemini(idleThreshold: TimeInterval) -> Bool {
@@ -217,44 +261,6 @@ func isUserInteractingWithGemini(idleThreshold: TimeInterval) -> Bool {
         return true
     }
     return false
-}
-
-struct SidebarChat {
-    let id: String
-    let label: String
-    let isNeedsAttention: Bool
-    let element: AXUIElement
-}
-
-func normalizeChatTitle(_ text: String) -> String {
-    var s = text
-    for suffix in [", Needs attention", ", 需要注意", ", In progress", ", 进行中", ", Pinned", ", 已置顶"] {
-        s = s.replacingOccurrences(of: suffix, with: "")
-    }
-    return s.trimmingCharacters(in: .whitespacesAndNewlines)
-}
-
-func findPendingSidebarChats(_ element: AXUIElement, depth: Int = 0, results: inout [SidebarChat]) {
-    if depth > 25 { return }
-
-    if let role = getStringAttr(element, kAXRoleAttribute), role == kAXButtonRole,
-       let ident = getStringAttr(element, kAXIdentifierAttribute),
-       ident.hasPrefix("sidebar.conversation.") {
-        let title = getStringAttr(element, kAXTitleAttribute) ?? ""
-        let desc = getStringAttr(element, kAXDescriptionAttribute) ?? ""
-        let text = !title.isEmpty ? title : desc
-        let needsAttention = text.contains("Needs attention") || text.contains("需要注意")
-        let inProgress = text.contains("In progress") || text.contains("进行中")
-        if needsAttention || inProgress {
-            let shortName = normalizeChatTitle(text)
-            results.append(SidebarChat(id: ident, label: shortName, isNeedsAttention: needsAttention, element: element))
-            return
-        }
-    }
-
-    for child in getChildren(element) {
-        findPendingSidebarChats(child, depth: depth + 1, results: &results)
-    }
 }
 
 func getGeminiWindows() -> [AXUIElement] {
@@ -340,6 +346,23 @@ fflush(stdout)
 
 let df = DateFormatter()
 df.dateFormat = "HH:mm:ss"
+var wasGeminiFrontmost = (NSWorkspace.shared.frontmostApplication?.localizedName == "Gemini")
+
+func waitUntilNextPoll(interval: TimeInterval) {
+    let deadline = Date().addingTimeInterval(interval)
+    while Date() < deadline {
+        let isFrontmost = (NSWorkspace.shared.frontmostApplication?.localizedName == "Gemini")
+        if isFrontmost && !wasGeminiFrontmost {
+            // 从其他应用/全屏空间切回 Gemini 时立即触发一次检查，减少等待延迟
+            wasGeminiFrontmost = true
+            return
+        }
+        wasGeminiFrontmost = isFrontmost
+        let remaining = deadline.timeIntervalSinceNow
+        if remaining <= 0 { break }
+        runLoopSleep(min(remaining, 0.15))
+    }
+}
 
 while true {
     if isScreenLocked() {
@@ -362,22 +385,30 @@ while true {
     }
 
     let windows = getGeminiWindows()
+    var scans: [(win: AXUIElement, result: WindowScanResult)] = []
     var clickedAny = false
     var activePauseReason: String?
 
-    // 1. 优先检查所有已打开窗口的当前视图（若当前视图已报额度上限或会话异常，则暂停点击 Allow）
+    // 1. 单次遍历所有已打开窗口（若当前视图已报额度上限或会话异常，则暂停点击 Allow）
     for win in windows {
-        if let pauseReason = getWindowPauseReason(win) {
+        var scan = WindowScanResult()
+        scanWindow(win, appPolicy: appPolicy, result: &scan)
+        scans.append((win, scan))
+
+        if let pauseReason = scan.pauseReason {
             activePauseReason = pauseReason
             continue
         }
-        if let clicked = findAndClickAllow(win, appPolicy: appPolicy) {
-            lastLoggedPauseReason = nil
-            print("[\(df.string(from: Date()))] 已自动点击: \(clicked)")
-            fflush(stdout)
-            clickedAny = true
-            runLoopSleep(1.5)
-            break
+        if let btn = scan.allowButton {
+            let res = AXUIElementPerformAction(btn.element, kAXPressAction as CFString)
+            if res == .success {
+                lastLoggedPauseReason = nil
+                print("[\(df.string(from: Date()))] 已自动点击: \(btn.label)")
+                fflush(stdout)
+                clickedAny = true
+                runLoopSleep(0.8)
+                break
+            }
         }
     }
 
@@ -394,14 +425,13 @@ while true {
     // 2. 若当前视图无待审批按钮（且未处于限额/异常暂停），在用户未打字且无草稿时巡检后台会话
     if !clickedAny && activePauseReason == nil && !isUserInteractingWithGemini(idleThreshold: idleThreshold) {
         let now = Date()
-        for win in windows {
-            if hasDraftInComposeBox(win) {
+        for (win, scan) in scans {
+            if scan.hasDraft {
                 continue
             }
 
             let winTitle = getStringAttr(win, kAXTitleAttribute) ?? ""
-            var pendingChats: [SidebarChat] = []
-            findPendingSidebarChats(win, results: &pendingChats)
+            var pendingChats = scan.pendingChats
             // 优先巡检明确标记 Needs attention 的会话，其次巡检 In progress（部分等待审批卡片在 AX 中仍显示为 In progress）
             pendingChats.sort { $0.isNeedsAttention && !$1.isNeedsAttention }
 
@@ -414,20 +444,23 @@ while true {
                 }
                 let pressRes = AXUIElementPerformAction(chat.element, kAXPressAction as CFString)
                 if pressRes == .success {
-                    runLoopSleep(0.35)
-                    if let pauseReason = getWindowPauseReason(win) {
+                    runLoopSleep(0.3)
+                    var switchedScan = WindowScanResult()
+                    scanWindow(win, appPolicy: appPolicy, scanSidebar: false, result: &switchedScan)
+                    if let pauseReason = switchedScan.pauseReason {
                         let preview = String(chat.label.prefix(24))
                         print("[\(df.string(from: Date()))] 会话「\(preview)」处于「\(pauseReason)」，跳过并冷却 60s")
                         fflush(stdout)
                         cooldownUntil[chat.id] = Date().addingTimeInterval(brokenChatCooldown)
                         continue
                     }
-                    if let clicked = findAndClickAllow(win, appPolicy: appPolicy) {
+                    if let btn = switchedScan.allowButton,
+                       AXUIElementPerformAction(btn.element, kAXPressAction as CFString) == .success {
                         let preview = String(chat.label.prefix(24))
-                        print("[\(df.string(from: Date()))] 已切换至「\(preview)」并自动点击: \(clicked)")
+                        print("[\(df.string(from: Date()))] 已切换至「\(preview)」并自动点击: \(btn.label)")
                         fflush(stdout)
                         clickedAny = true
-                        runLoopSleep(1.5)
+                        runLoopSleep(0.8)
                         break
                     } else {
                         // 非审批类（如等待文字回复或仍在生成中），冷却避免反复切屏
@@ -440,5 +473,5 @@ while true {
         }
     }
 
-    runLoopSleep(interval)
+    waitUntilNextPoll(interval: interval)
 }
