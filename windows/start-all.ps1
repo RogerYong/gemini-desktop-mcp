@@ -271,6 +271,7 @@ foreach ($f in @('mcp-proxy.out.log', 'mcp-proxy.err.log', 'mcp-auth-proxy.out.l
 $proxyArgs = @(
     '--host', $ProxyHost,
     '--port', "$ProxyPort",
+    '--stateless',
     '--allowed-host', "127.0.0.1:$ProxyPort",
     '--allowed-host', "localhost:$ProxyPort",
     '--allowed-host', $ExternalHost,
@@ -291,6 +292,7 @@ Assert-PortOwner -Port $ProxyPort -Pattern 'mcp-proxy|mcp_proxy'
 $authArgs = @(
     '--listen', "${AuthHost}:$AuthPort",
     '--no-auto-tls',
+    '--http-streaming-only',
     '--external-url', $ExternalUrl,
     '--data-path', $AuthData,
     '--password', $AuthPassword,

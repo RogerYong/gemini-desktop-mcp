@@ -31,6 +31,7 @@ echo "  - commander: http://${HOST}:${PORT}/servers/commander/mcp"
 exec "$MCP_PROXY_BIN" \
   --host "$HOST" \
   --port "$PORT" \
+  --stateless \
   --allowed-host "${HOST}:${PORT}" \
   --allowed-host "localhost:${PORT}" \
   --named-server-config "$SCRIPT_DIR/servers.json"
