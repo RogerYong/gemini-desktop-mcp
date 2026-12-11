@@ -149,7 +149,7 @@ func scanWindow(
     scanSidebar: Bool = true,
     result: inout WindowScanResult
 ) {
-    if depth > 55 { return }
+    if depth > 80 { return }
 
     let role = getStringAttr(element, kAXRoleAttribute) ?? ""
 
@@ -247,7 +247,8 @@ func scanWindow(
         return
     }
 
-    for child in getChildren(element) {
+    // 逆序遍历聊天区子节点，优先命中最新一轮的 Allow/允许 按钮，避免在长对话旧消息上耗时
+    for child in getChildren(element).reversed() {
         scanWindow(child, appPolicy: appPolicy, depth: depth + 1, inSidebar: false, scanSidebar: scanSidebar, result: &result)
     }
 }
@@ -444,9 +445,15 @@ while true {
                 }
                 let pressRes = AXUIElementPerformAction(chat.element, kAXPressAction as CFString)
                 if pressRes == .success {
-                    runLoopSleep(0.3)
+                    runLoopSleep(0.45)
                     var switchedScan = WindowScanResult()
                     scanWindow(win, appPolicy: appPolicy, scanSidebar: false, result: &switchedScan)
+                    if switchedScan.allowButton == nil && switchedScan.pauseReason == nil {
+                        // 长对话切屏后审批卡片渲染较慢，补等一次再判定
+                        runLoopSleep(0.45)
+                        switchedScan = WindowScanResult()
+                        scanWindow(win, appPolicy: appPolicy, scanSidebar: false, result: &switchedScan)
+                    }
                     if let pauseReason = switchedScan.pauseReason {
                         let preview = String(chat.label.prefix(24))
                         print("[\(df.string(from: Date()))] 会话「\(preview)」处于「\(pauseReason)」，跳过并冷却 60s")
