@@ -85,6 +85,7 @@ struct WindowScanResult {
     var allowButton: (element: AXUIElement, label: String)?
     var hasDraft = false
     var pendingChats: [SidebarChat] = []
+    var visitedChatNodes = 0
 }
 
 func normalizeChatTitle(_ text: String) -> String {
@@ -140,7 +141,7 @@ func isApprovalButton(_ element: AXUIElement, appPolicy: AppPolicy) -> String? {
     return nil
 }
 
-// 单次遍历收集窗口状态（替代原先 4 次全树遍历，大幅降低对 Gemini 主线程的 AX IPC 卡顿）
+// 单次遍历收集窗口状态（逆序优先命中最新消息，找到 Allow 或达到节点上限后立即早停，大幅降低对 Gemini 主线程的卡顿）
 func scanWindow(
     _ element: AXUIElement,
     appPolicy: AppPolicy,
@@ -150,6 +151,12 @@ func scanWindow(
     result: inout WindowScanResult
 ) {
     if depth > 80 { return }
+    if !inSidebar {
+        if result.allowButton != nil || result.visitedChatNodes >= 260 {
+            return
+        }
+        result.visitedChatNodes += 1
+    }
 
     let role = getStringAttr(element, kAXRoleAttribute) ?? ""
 
@@ -193,6 +200,7 @@ func scanWindow(
     if role == kAXButtonRole {
         if result.allowButton == nil, let label = isApprovalButton(element, appPolicy: appPolicy) {
             result.allowButton = (element, label)
+            return
         }
         if result.pauseReason == nil && depth <= 45 {
             if matchLabel(element, targets: ["Try again", "重试"]) != nil {
@@ -249,6 +257,9 @@ func scanWindow(
 
     // 逆序遍历聊天区子节点，优先命中最新一轮的 Allow/允许 按钮，避免在长对话旧消息上耗时
     for child in getChildren(element).reversed() {
+        if result.allowButton != nil || result.visitedChatNodes >= 260 {
+            break
+        }
         scanWindow(child, appPolicy: appPolicy, depth: depth + 1, inSidebar: false, scanSidebar: scanSidebar, result: &result)
     }
 }
