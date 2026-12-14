@@ -8,6 +8,32 @@ enum AppPolicy: String {
     case off
 }
 
+let geminiBundleID = "com.google.GeminiMacOS"
+let logFilePath = "/tmp/gemini_auto_allow.log"
+
+let auditDf: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+    return f
+}()
+
+func auditLog(_ message: String) {
+    let line = "[\(auditDf.string(from: Date()))] \(message)"
+    print(line)
+    fflush(stdout)
+    if let data = (line + "\n").data(using: .utf8) {
+        if FileManager.default.fileExists(atPath: logFilePath) {
+            if let fh = FileHandle(forWritingAtPath: logFilePath) {
+                fh.seekToEndOfFile()
+                fh.write(data)
+                fh.closeFile()
+            }
+        } else {
+            FileManager.default.createFile(atPath: logFilePath, contents: data, attributes: [.posixPermissions: 0o600])
+        }
+    }
+}
+
 func isScreenLocked() -> Bool {
     guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else {
         return false
@@ -19,20 +45,22 @@ func runLoopSleep(_ seconds: TimeInterval) {
     RunLoop.current.run(until: Date().addingTimeInterval(seconds))
 }
 
-func getStringAttr(_ element: AXUIElement, _ attr: String) -> String? {
+func getAttr(_ element: AXUIElement, _ attr: String) -> AnyObject? {
     var value: AnyObject?
     let err = AXUIElementCopyAttributeValue(element, attr as CFString, &value)
-    if err == .success, let str = value as? String {
-        return str
-    }
-    return nil
+    return err == .success ? value : nil
+}
+
+func getStringAttr(_ element: AXUIElement, _ attr: String) -> String? {
+    return getAttr(element, attr) as? String
 }
 
 func getBoolAttr(_ element: AXUIElement, _ attr: String) -> Bool? {
-    var value: AnyObject?
-    let err = AXUIElementCopyAttributeValue(element, attr as CFString, &value)
-    if err == .success, let b = value as? Bool {
+    if let b = getAttr(element, attr) as? Bool {
         return b
+    }
+    if let n = getAttr(element, attr) as? NSNumber {
+        return n.boolValue
     }
     return nil
 }
@@ -41,14 +69,71 @@ func isElementEnabled(_ element: AXUIElement) -> Bool {
     return getBoolAttr(element, kAXEnabledAttribute) ?? true
 }
 
+func getParent(_ element: AXUIElement) -> AXUIElement? {
+    guard let val = getAttr(element, kAXParentAttribute) else { return nil }
+    return (val as! AXUIElement)
+}
+
 func getChildren(_ element: AXUIElement) -> [AXUIElement] {
-    var value: AnyObject?
-    let err = AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &value)
-    if err == .success, let arr = value as? [AXUIElement] {
+    if let arr = getAttr(element, kAXChildrenAttribute) as? [AXUIElement] {
         return arr
     }
     return []
 }
+
+// MARK: - Audit Summary Extraction
+
+func collectTexts(_ element: AXUIElement, depth: Int = 0, limit: Int = 12, results: inout [String]) {
+    if depth > 6 || results.count >= limit { return }
+    let role = getStringAttr(element, kAXRoleAttribute) ?? ""
+    if role == kAXStaticTextRole || role == kAXTextAreaRole || role == "AXHeading" {
+        let candidates = [
+            getStringAttr(element, kAXValueAttribute) ?? "",
+            getStringAttr(element, kAXTitleAttribute) ?? "",
+            getStringAttr(element, kAXDescriptionAttribute) ?? ""
+        ]
+        for raw in candidates {
+            let trimmed = raw
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty,
+               trimmed != "Allow", trimmed != "允许",
+               trimmed != "Deny", trimmed != "拒绝",
+               trimmed != "继续", trimmed != "Continue",
+               trimmed != "停止", trimmed != "Stop",
+               !results.contains(trimmed) {
+                results.append(trimmed)
+                break
+            }
+        }
+    }
+    for child in getChildren(element) {
+        collectTexts(child, depth: depth + 1, limit: limit, results: &results)
+        if results.count >= limit { break }
+    }
+}
+
+func extractCardSummary(for button: AXUIElement) -> String {
+    var container = button
+    for _ in 0..<4 {
+        guard let parent = getParent(container) else { break }
+        let role = getStringAttr(parent, kAXRoleAttribute) ?? ""
+        if role == kAXWindowRole || role == kAXApplicationRole || role == kAXScrollAreaRole {
+            break
+        }
+        container = parent
+    }
+    var texts: [String] = []
+    collectTexts(container, results: &texts)
+    if texts.isEmpty { return "(无摘要)" }
+    let joined = texts.joined(separator: " | ")
+    if joined.count > 160 {
+        return String(joined.prefix(160)) + "..."
+    }
+    return joined
+}
+
+// MARK: - Button & Sidebar Detection
 
 func matchLabel(_ element: AXUIElement, targets: [String], prefixes: [String] = []) -> String? {
     let candidates = [
@@ -75,6 +160,7 @@ struct SidebarChat {
     let id: String
     let label: String
     let isNeedsAttention: Bool
+    let isSelected: Bool
     let element: AXUIElement
 }
 
@@ -84,6 +170,7 @@ struct WindowScanResult {
     var hasGoBackBtn = false
     var allowButton: (element: AXUIElement, label: String)?
     var hasDraft = false
+    var selectedChat: SidebarChat?
     var pendingChats: [SidebarChat] = []
     var visitedChatNodes = 0
 }
@@ -138,6 +225,18 @@ func isApprovalButton(_ element: AXUIElement, appPolicy: AppPolicy) -> String? {
         break
     }
 
+    // 3. 备份失败提示卡片（Backup can't be completed）：继续 / Continue
+    if let label = matchLabel(
+        element,
+        targets: ["继续", "Continue"],
+        prefixes: ["继续,", "Continue,", "继续 ", "Continue "]
+    ) {
+        let summary = extractCardSummary(for: element).lowercased()
+        if summary.contains("backup") || summary.contains("备份") {
+            return label
+        }
+    }
+
     return nil
 }
 
@@ -181,11 +280,16 @@ func scanWindow(
             let title = getStringAttr(element, kAXTitleAttribute) ?? ""
             let desc = getStringAttr(element, kAXDescriptionAttribute) ?? ""
             let text = !title.isEmpty ? title : desc
+            let selected = (getBoolAttr(element, kAXSelectedAttribute) ?? false) || (getBoolAttr(element, kAXValueAttribute) ?? false)
             let needsAttention = text.contains("Needs attention") || text.contains("需要注意")
             let inProgress = text.contains("In progress") || text.contains("进行中")
+            let shortName = normalizeChatTitle(text)
+            let chat = SidebarChat(id: ident, label: shortName, isNeedsAttention: needsAttention, isSelected: selected, element: element)
+            if selected && result.selectedChat == nil {
+                result.selectedChat = chat
+            }
             if needsAttention || inProgress {
-                let shortName = normalizeChatTitle(text)
-                result.pendingChats.append(SidebarChat(id: ident, label: shortName, isNeedsAttention: needsAttention, element: element))
+                result.pendingChats.append(chat)
             }
             return
         }
@@ -264,8 +368,21 @@ func scanWindow(
     }
 }
 
+// MARK: - App Discovery & Interaction Check
+
+func getGeminiApps() -> [NSRunningApplication] {
+    return NSWorkspace.shared.runningApplications.filter {
+        $0.bundleIdentifier == geminiBundleID || $0.localizedName == "Gemini"
+    }
+}
+
+func isGeminiFrontmost() -> Bool {
+    guard let front = NSWorkspace.shared.frontmostApplication else { return false }
+    return front.bundleIdentifier == geminiBundleID || front.localizedName == "Gemini"
+}
+
 func isUserInteractingWithGemini(idleThreshold: TimeInterval) -> Bool {
-    guard NSWorkspace.shared.frontmostApplication?.localizedName == "Gemini" else {
+    guard isGeminiFrontmost() else {
         return false
     }
     let keyIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
@@ -276,23 +393,67 @@ func isUserInteractingWithGemini(idleThreshold: TimeInterval) -> Bool {
 }
 
 func getGeminiWindows() -> [AXUIElement] {
-    let apps = NSWorkspace.shared.runningApplications.filter {
-        $0.localizedName == "Gemini"
-    }
     var allWindows: [AXUIElement] = []
-    for app in apps {
+    for app in getGeminiApps() {
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
-        var windowsVal: AnyObject?
-        if AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &windowsVal) == .success,
-           let windows = windowsVal as? [AXUIElement] {
+        if let windows = getAttr(axApp, kAXWindowsAttribute) as? [AXUIElement] {
             allWindows.append(contentsOf: windows)
         }
     }
     return allWindows
 }
 
-// 解析命令行参数与环境变量
-var interval: Double = 1.0
+// MARK: - AXObserver Event Manager
+
+class AXEventBridge {
+    private var observers: [pid_t: AXObserver] = [:]
+    var eventTriggered = false
+
+    func refreshObservers() {
+        let apps = getGeminiApps()
+        let activePids = Set(apps.map { $0.processIdentifier })
+
+        for pid in Array(observers.keys) where !activePids.contains(pid) {
+            if let obs = observers.removeValue(forKey: pid) {
+                CFRunLoopRemoveSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(obs), .defaultMode)
+            }
+        }
+
+        let notifications: [String] = [
+            kAXCreatedNotification,
+            kAXWindowCreatedNotification,
+            kAXUIElementDestroyedNotification,
+            kAXTitleChangedNotification,
+            kAXSelectedChildrenChangedNotification,
+            kAXFocusedUIElementChangedNotification
+        ]
+
+        for app in apps {
+            let pid = app.processIdentifier
+            if observers[pid] != nil { continue }
+
+            var obsOpt: AXObserver?
+            let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+            let err = AXObserverCreate(pid, { _, _, _, refcon in
+                guard let refcon = refcon else { return }
+                let bridge = Unmanaged<AXEventBridge>.fromOpaque(refcon).takeUnretainedValue()
+                bridge.eventTriggered = true
+            }, &obsOpt)
+
+            guard err == .success, let obs = obsOpt else { continue }
+            let axApp = AXUIElementCreateApplication(pid)
+            for notif in notifications {
+                AXObserverAddNotification(obs, axApp, notif as CFString, selfPtr)
+            }
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), AXObserverGetRunLoopSource(obs), .defaultMode)
+            observers[pid] = obs
+        }
+    }
+}
+
+// MARK: - CLI Args & Env
+
+var interval: Double = 3.0
 var idleThreshold: TimeInterval = {
     if let env = ProcessInfo.processInfo.environment["GEMINI_IDLE_SECONDS"],
        let val = Double(env), val >= 0 {
@@ -307,6 +468,7 @@ var appPolicy: AppPolicy = {
     }
     return .always
 }()
+let chatPrefixFilter = ProcessInfo.processInfo.environment["GEMINI_AUTO_ALLOW_CHAT_PREFIX"]
 
 let args = Array(CommandLine.arguments.dropFirst())
 var i = 0
@@ -347,29 +509,40 @@ var cooldownUntil: [String: Date] = [:]
 var lastLoggedPauseReason: String?
 var wasLocked = false
 
+let axBridge = AXEventBridge()
+axBridge.refreshObservers()
+
 let trusted = AXIsProcessTrusted()
+let initialApps = getGeminiApps()
 let initialWindows = getGeminiWindows()
 
-print("[gemini_auto_allow] AXIsProcessTrusted=\(trusted), Gemini窗口数=\(initialWindows.count), 多会话自动切换=已开启(防打断=\(idleThreshold)s, 锁屏解锁自动恢复), App授权策略=\(appPolicy.rawValue), 轮询间隔=\(interval)s")
+print("[gemini_auto_allow] AXIsProcessTrusted=\(trusted), Gemini进程数=\(initialApps.count), 窗口数=\(initialWindows.count), AXObserver事件唤醒=已开启, 切回原会话=已开启, App授权策略=\(appPolicy.rawValue), 兜底轮询=\(interval)s, 审计日志=\(logFilePath)")
+if let p = chatPrefixFilter, !p.isEmpty {
+    print("[gemini_auto_allow] 会话前缀过滤=\(p)")
+}
 if !trusted {
     fputs("[gemini_auto_allow] 警告: 当前终端尚未获得辅助功能权限，请按 ⌘Q 完全重启终端后再运行。\n", stderr)
 }
 fflush(stdout)
 
-let df = DateFormatter()
-df.dateFormat = "HH:mm:ss"
-var wasGeminiFrontmost = (NSWorkspace.shared.frontmostApplication?.localizedName == "Gemini")
+var wasGeminiFrontmost = isGeminiFrontmost()
 
 func waitUntilNextPoll(interval: TimeInterval) {
     let deadline = Date().addingTimeInterval(interval)
+    axBridge.eventTriggered = false
     while Date() < deadline {
-        let isFrontmost = (NSWorkspace.shared.frontmostApplication?.localizedName == "Gemini")
+        let isFrontmost = isGeminiFrontmost()
         if isFrontmost && !wasGeminiFrontmost {
-            // 从其他应用/全屏空间切回 Gemini 时立即触发一次检查，减少等待延迟
             wasGeminiFrontmost = true
             return
         }
         wasGeminiFrontmost = isFrontmost
+        if axBridge.eventTriggered {
+            // 120ms 轻量防抖，合并同一波 UI 刷新事件
+            runLoopSleep(0.12)
+            axBridge.eventTriggered = false
+            return
+        }
         let remaining = deadline.timeIntervalSinceNow
         if remaining <= 0 { break }
         runLoopSleep(min(remaining, 0.15))
@@ -379,8 +552,7 @@ func waitUntilNextPoll(interval: TimeInterval) {
 while true {
     if isScreenLocked() {
         if !wasLocked {
-            print("[\(df.string(from: Date()))] 检测到锁屏，暂停轮询（解锁后自动恢复）")
-            fflush(stdout)
+            auditLog("检测到锁屏，暂停轮询（解锁后自动恢复）")
             wasLocked = true
         }
         runLoopSleep(max(interval, 1.5))
@@ -391,11 +563,11 @@ while true {
         wasLocked = false
         cooldownUntil.removeAll()
         lastLoggedPauseReason = nil
-        print("[\(df.string(from: Date()))] 检测到屏幕已解锁，已重置状态并恢复监听")
-        fflush(stdout)
+        auditLog("检测到屏幕已解锁，已重置状态并恢复监听")
         runLoopSleep(0.8)
     }
 
+    axBridge.refreshObservers()
     let windows = getGeminiWindows()
     var scans: [(win: AXUIElement, result: WindowScanResult)] = []
     var clickedAny = false
@@ -412,11 +584,11 @@ while true {
             continue
         }
         if let btn = scan.allowButton {
+            let summary = extractCardSummary(for: btn.element)
             let res = AXUIElementPerformAction(btn.element, kAXPressAction as CFString)
             if res == .success {
                 lastLoggedPauseReason = nil
-                print("[\(df.string(from: Date()))] 已自动点击: \(btn.label)")
-                fflush(stdout)
+                auditLog("已自动点击 [当前视图] \(btn.label) | 摘要: \(summary)")
                 clickedAny = true
                 runLoopSleep(0.8)
                 break
@@ -426,15 +598,14 @@ while true {
 
     if let reason = activePauseReason, !clickedAny {
         if lastLoggedPauseReason != reason {
-            print("[\(df.string(from: Date()))] 检测到「\(reason)」，已暂停自动点击 Allow（恢复或切走后自动继续）")
-            fflush(stdout)
+            auditLog("检测到「\(reason)」，已暂停自动点击 Allow（恢复或切走后自动继续）")
             lastLoggedPauseReason = reason
         }
     } else if activePauseReason == nil {
         lastLoggedPauseReason = nil
     }
 
-    // 2. 若当前视图无待审批按钮（且未处于限额/异常暂停），在用户未打字且无草稿时巡检后台会话
+    // 2. 若当前视图无待审批按钮（且未处于限额/异常暂停），在用户未打字且无草稿时巡检后台会话，并在处理后切回原会话
     if !clickedAny && activePauseReason == nil && !isUserInteractingWithGemini(idleThreshold: idleThreshold) {
         let now = Date()
         for (win, scan) in scans {
@@ -443,12 +614,15 @@ while true {
             }
 
             let winTitle = getStringAttr(win, kAXTitleAttribute) ?? ""
+            let originalChat = scan.selectedChat
             var pendingChats = scan.pendingChats
-            // 优先巡检明确标记 Needs attention 的会话，其次巡检 In progress（部分等待审批卡片在 AX 中仍显示为 In progress）
             pendingChats.sort { $0.isNeedsAttention && !$1.isNeedsAttention }
 
             for chat in pendingChats {
                 if !chat.label.isEmpty && (winTitle == "Gemini — \(chat.label)" || winTitle == chat.label) {
+                    continue
+                }
+                if let prefix = chatPrefixFilter, !prefix.isEmpty, !chat.label.hasPrefix(prefix) {
                     continue
                 }
                 if let until = cooldownUntil[chat.id], now < until {
@@ -460,30 +634,37 @@ while true {
                     var switchedScan = WindowScanResult()
                     scanWindow(win, appPolicy: appPolicy, scanSidebar: false, result: &switchedScan)
                     if switchedScan.allowButton == nil && switchedScan.pauseReason == nil {
-                        // 长对话切屏后审批卡片渲染较慢，补等一次再判定
                         runLoopSleep(0.45)
                         switchedScan = WindowScanResult()
                         scanWindow(win, appPolicy: appPolicy, scanSidebar: false, result: &switchedScan)
                     }
                     if let pauseReason = switchedScan.pauseReason {
                         let preview = String(chat.label.prefix(24))
-                        print("[\(df.string(from: Date()))] 会话「\(preview)」处于「\(pauseReason)」，跳过并冷却 60s")
-                        fflush(stdout)
+                        auditLog("会话「\(preview)」处于「\(pauseReason)」，跳过并冷却 60s")
                         cooldownUntil[chat.id] = Date().addingTimeInterval(brokenChatCooldown)
+                        if let orig = originalChat, orig.id != chat.id {
+                            _ = AXUIElementPerformAction(orig.element, kAXPressAction as CFString)
+                        }
                         continue
                     }
-                    if let btn = switchedScan.allowButton,
-                       AXUIElementPerformAction(btn.element, kAXPressAction as CFString) == .success {
-                        let preview = String(chat.label.prefix(24))
-                        print("[\(df.string(from: Date()))] 已切换至「\(preview)」并自动点击: \(btn.label)")
-                        fflush(stdout)
-                        clickedAny = true
-                        runLoopSleep(0.8)
-                        break
+                    if let btn = switchedScan.allowButton {
+                        let summary = extractCardSummary(for: btn.element)
+                        if AXUIElementPerformAction(btn.element, kAXPressAction as CFString) == .success {
+                            let preview = String(chat.label.prefix(24))
+                            auditLog("已自动点击 [\(preview)] \(btn.label) | 摘要: \(summary)")
+                            clickedAny = true
+                            runLoopSleep(0.6)
+                            if let orig = originalChat, orig.id != chat.id {
+                                _ = AXUIElementPerformAction(orig.element, kAXPressAction as CFString)
+                            }
+                            break
+                        }
                     } else {
-                        // 非审批类（如等待文字回复或仍在生成中），冷却避免反复切屏
                         let cd = chat.isNeedsAttention ? nonApprovalCooldown : inProgressCooldown
                         cooldownUntil[chat.id] = Date().addingTimeInterval(cd)
+                        if let orig = originalChat, orig.id != chat.id {
+                            _ = AXUIElementPerformAction(orig.element, kAXPressAction as CFString)
+                        }
                     }
                 }
             }
