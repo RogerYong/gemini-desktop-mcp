@@ -170,6 +170,7 @@ struct WindowScanResult {
     var hasGoBackBtn = false
     var allowButton: (element: AXUIElement, label: String)?
     var hasDraft = false
+    var sidebarChatCount = 0
     var selectedChat: SidebarChat?
     var pendingChats: [SidebarChat] = []
     var visitedChatNodes = 0
@@ -285,6 +286,7 @@ func scanWindow(
             let inProgress = text.contains("In progress") || text.contains("进行中")
             let shortName = normalizeChatTitle(text)
             let chat = SidebarChat(id: ident, label: shortName, isNeedsAttention: needsAttention, isSelected: selected, element: element)
+            result.sidebarChatCount += 1
             if selected && result.selectedChat == nil {
                 result.selectedChat = chat
             }
@@ -386,7 +388,11 @@ func isUserInteractingWithGemini(idleThreshold: TimeInterval) -> Bool {
         return false
     }
     let keyIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
-    if keyIdle < idleThreshold {
+    let leftClickIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .leftMouseDown)
+    let rightClickIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .rightMouseDown)
+    let scrollIdle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .scrollWheel)
+    let minIdle = min(keyIdle, min(leftClickIdle, min(rightClickIdle, scrollIdle)))
+    if minIdle < idleThreshold {
         return true
     }
     return false
@@ -609,7 +615,8 @@ while true {
     if !clickedAny && activePauseReason == nil && !isUserInteractingWithGemini(idleThreshold: idleThreshold) {
         let now = Date()
         for (win, scan) in scans {
-            if scan.hasDraft {
+            let isNewChat = (scan.sidebarChatCount > 0 && scan.selectedChat == nil)
+            if scan.hasDraft || isNewChat {
                 continue
             }
 
