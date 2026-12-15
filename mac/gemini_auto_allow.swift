@@ -614,6 +614,7 @@ while true {
     // 2. 若当前视图无待审批按钮（且未处于限额/异常暂停），在用户未打字且无草稿时巡检后台会话，并在处理后切回原会话
     if !clickedAny && activePauseReason == nil && !isUserInteractingWithGemini(idleThreshold: idleThreshold) {
         let now = Date()
+        let allowInProgressSwitch = !isGeminiFrontmost()
         for (win, scan) in scans {
             let isNewChat = (scan.sidebarChatCount > 0 && scan.selectedChat == nil)
             if scan.hasDraft || isNewChat {
@@ -626,6 +627,12 @@ while true {
             pendingChats.sort { $0.isNeedsAttention && !$1.isNeedsAttention }
 
             for chat in pendingChats {
+                if !chat.isNeedsAttention && !allowInProgressSwitch {
+                    continue
+                }
+                if let orig = originalChat, orig.id == chat.id {
+                    continue
+                }
                 if !chat.label.isEmpty && (winTitle == "Gemini — \(chat.label)" || winTitle == chat.label) {
                     continue
                 }
