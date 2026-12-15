@@ -8,6 +8,12 @@ enum AppPolicy: String {
     case off
 }
 
+enum InProgressPolicy: String {
+    case background
+    case always
+    case off
+}
+
 let geminiBundleID = "com.google.GeminiMacOS"
 let logFilePath = "/tmp/gemini_auto_allow.log"
 
@@ -474,6 +480,13 @@ var appPolicy: AppPolicy = {
     }
     return .always
 }()
+var inProgressPolicy: InProgressPolicy = {
+    if let env = ProcessInfo.processInfo.environment["GEMINI_IN_PROGRESS_POLICY"]?.lowercased(),
+       let parsed = InProgressPolicy(rawValue: env) {
+        return parsed
+    }
+    return .background
+}()
 let chatPrefixFilter = ProcessInfo.processInfo.environment["GEMINI_AUTO_ALLOW_CHAT_PREFIX"]
 
 let args = Array(CommandLine.arguments.dropFirst())
@@ -490,6 +503,17 @@ while i < args.count {
         let val = String(arg.dropFirst("--app-policy=".count)).lowercased()
         if let parsed = AppPolicy(rawValue: val) {
             appPolicy = parsed
+        }
+    } else if (arg == "--in-progress-policy" || arg == "-i"), i + 1 < args.count {
+        if let parsed = InProgressPolicy(rawValue: args[i + 1].lowercased()) {
+            inProgressPolicy = parsed
+        }
+        i += 2
+        continue
+    } else if arg.hasPrefix("--in-progress-policy=") {
+        let val = String(arg.dropFirst("--in-progress-policy=".count)).lowercased()
+        if let parsed = InProgressPolicy(rawValue: val) {
+            inProgressPolicy = parsed
         }
     } else if arg == "--idle-seconds", i + 1 < args.count {
         if let val = Double(args[i + 1]), val >= 0 {
@@ -522,7 +546,7 @@ let trusted = AXIsProcessTrusted()
 let initialApps = getGeminiApps()
 let initialWindows = getGeminiWindows()
 
-print("[gemini_auto_allow] AXIsProcessTrusted=\(trusted), Gemini进程数=\(initialApps.count), 窗口数=\(initialWindows.count), AXObserver事件唤醒=已开启, 切回原会话=已开启, App授权策略=\(appPolicy.rawValue), 兜底轮询=\(interval)s, 审计日志=\(logFilePath)")
+print("[gemini_auto_allow] AXIsProcessTrusted=\(trusted), Gemini进程数=\(initialApps.count), 窗口数=\(initialWindows.count), AXObserver事件唤醒=已开启, 切回原会话=已开启, App授权策略=\(appPolicy.rawValue), InProgress巡检=\(inProgressPolicy.rawValue), 兜底轮询=\(interval)s, 审计日志=\(logFilePath)")
 if let p = chatPrefixFilter, !p.isEmpty {
     print("[gemini_auto_allow] 会话前缀过滤=\(p)")
 }
@@ -614,7 +638,13 @@ while true {
     // 2. 若当前视图无待审批按钮（且未处于限额/异常暂停），在用户未打字且无草稿时巡检后台会话，并在处理后切回原会话
     if !clickedAny && activePauseReason == nil && !isUserInteractingWithGemini(idleThreshold: idleThreshold) {
         let now = Date()
-        let allowInProgressSwitch = !isGeminiFrontmost()
+        let allowInProgressSwitch: Bool = {
+            switch inProgressPolicy {
+            case .background: return !isGeminiFrontmost()
+            case .always: return true
+            case .off: return false
+            }
+        }()
         for (win, scan) in scans {
             let isNewChat = (scan.sidebarChatCount > 0 && scan.selectedChat == nil)
             if scan.hasDraft || isNewChat {
