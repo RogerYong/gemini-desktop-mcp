@@ -178,8 +178,48 @@ struct WindowScanResult {
     var hasDraft = false
     var sidebarChatCount = 0
     var selectedChat: SidebarChat?
+    var allSidebarChats: [SidebarChat] = []
     var pendingChats: [SidebarChat] = []
     var visitedChatNodes = 0
+}
+
+func isElementOrRowSelected(_ element: AXUIElement) -> Bool {
+    if (getBoolAttr(element, kAXSelectedAttribute) ?? false) || (getBoolAttr(element, kAXValueAttribute) ?? false) {
+        return true
+    }
+    var current: AXUIElement = element
+    for _ in 0..<2 {
+        guard let parent = getParent(current) else { break }
+        let role = getStringAttr(parent, kAXRoleAttribute) ?? ""
+        if role == kAXRowRole || role == "AXGroup" {
+            if getBoolAttr(parent, kAXSelectedAttribute) ?? false {
+                return true
+            }
+        }
+        if role == kAXOutlineRole || role == kAXWindowRole || role == kAXApplicationRole {
+            break
+        }
+        current = parent
+    }
+    return false
+}
+
+func isNewChatWindowTitle(_ title: String) -> Bool {
+    let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty { return true }
+    let newChatTitles: Set<String> = ["Gemini", "New chat", "New Chat", "新对话", "新建对话", "Gemini — New chat", "Gemini — 新对话"]
+    return newChatTitles.contains(trimmed)
+}
+
+func matchChatByWindowTitle(_ winTitle: String, chats: [SidebarChat]) -> SidebarChat? {
+    let trimmed = winTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty { return nil }
+    for chat in chats where !chat.label.isEmpty {
+        if trimmed == chat.label || trimmed == "Gemini — \(chat.label)" || trimmed == "Gemini - \(chat.label)" || trimmed.hasSuffix(" — \(chat.label)") {
+            return chat
+        }
+    }
+    return nil
 }
 
 func normalizeChatTitle(_ text: String) -> String {
@@ -287,12 +327,13 @@ func scanWindow(
             let title = getStringAttr(element, kAXTitleAttribute) ?? ""
             let desc = getStringAttr(element, kAXDescriptionAttribute) ?? ""
             let text = !title.isEmpty ? title : desc
-            let selected = (getBoolAttr(element, kAXSelectedAttribute) ?? false) || (getBoolAttr(element, kAXValueAttribute) ?? false)
+            let selected = isElementOrRowSelected(element)
             let needsAttention = text.contains("Needs attention") || text.contains("需要注意")
             let inProgress = text.contains("In progress") || text.contains("进行中")
             let shortName = normalizeChatTitle(text)
             let chat = SidebarChat(id: ident, label: shortName, isNeedsAttention: needsAttention, isSelected: selected, element: element)
             result.sidebarChatCount += 1
+            result.allSidebarChats.append(chat)
             if selected && result.selectedChat == nil {
                 result.selectedChat = chat
             }
@@ -646,13 +687,13 @@ while true {
             }
         }()
         for (win, scan) in scans {
-            let isNewChat = (scan.sidebarChatCount > 0 && scan.selectedChat == nil)
+            let winTitle = getStringAttr(win, kAXTitleAttribute) ?? ""
+            let originalChat = scan.selectedChat ?? matchChatByWindowTitle(winTitle, chats: scan.allSidebarChats)
+            let isNewChat = (scan.sidebarChatCount > 0 && originalChat == nil && isNewChatWindowTitle(winTitle))
             if scan.hasDraft || isNewChat {
                 continue
             }
 
-            let winTitle = getStringAttr(win, kAXTitleAttribute) ?? ""
-            let originalChat = scan.selectedChat
             var pendingChats = scan.pendingChats
             pendingChats.sort { $0.isNeedsAttention && !$1.isNeedsAttention }
 
