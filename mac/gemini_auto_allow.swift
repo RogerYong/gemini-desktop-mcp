@@ -417,11 +417,74 @@ func scanWindow(
     }
 }
 
+// 独立扫描侧边栏会话列表（不受聊天区 260 节点早停上限影响）
+func scanSidebarChats(
+    _ element: AXUIElement,
+    depth: Int = 0,
+    inSidebar: Bool = false,
+    result: inout WindowScanResult
+) {
+    if depth > 35 { return }
+    let role = getStringAttr(element, kAXRoleAttribute) ?? ""
+
+    if !inSidebar {
+        if role == kAXMenuBarRole || role == "AXToolbar" || role == kAXScrollBarRole || role == kAXImageRole || role == "AXLink" || role == kAXStaticTextRole || role == kAXTextAreaRole {
+            return
+        }
+        if role == kAXOutlineRole {
+            for child in getChildren(element) {
+                scanSidebarChats(child, depth: depth + 1, inSidebar: true, result: &result)
+            }
+            return
+        }
+        // 只在浅层结构容器里寻找侧边栏，避免钻进聊天消息子树
+        if depth <= 10 {
+            for child in getChildren(element) {
+                scanSidebarChats(child, depth: depth + 1, inSidebar: false, result: &result)
+            }
+        }
+        return
+    }
+
+    if role == kAXButtonRole,
+       let ident = getStringAttr(element, kAXIdentifierAttribute),
+       ident.hasPrefix("sidebar.conversation.") {
+        let title = getStringAttr(element, kAXTitleAttribute) ?? ""
+        let desc = getStringAttr(element, kAXDescriptionAttribute) ?? ""
+        let text = !title.isEmpty ? title : desc
+        let selected = isElementOrRowSelected(element)
+        let needsAttention = text.contains("Needs attention") || text.contains("需要注意")
+        let inProgress = text.contains("In progress") || text.contains("进行中")
+        let shortName = normalizeChatTitle(text)
+        let chat = SidebarChat(id: ident, label: shortName, isNeedsAttention: needsAttention, isSelected: selected, element: element)
+        result.sidebarChatCount += 1
+        result.allSidebarChats.append(chat)
+        if selected && result.selectedChat == nil {
+            result.selectedChat = chat
+        }
+        if needsAttention || inProgress {
+            result.pendingChats.append(chat)
+        }
+        return
+    }
+    if depth < 30 {
+        for child in getChildren(element) {
+            scanSidebarChats(child, depth: depth + 1, inSidebar: true, result: &result)
+        }
+    }
+}
+
 // MARK: - App Discovery & Interaction Check
 
 func getGeminiApps() -> [NSRunningApplication] {
+    let byBundle = NSWorkspace.shared.runningApplications.filter {
+        $0.bundleIdentifier == geminiBundleID
+    }
+    if !byBundle.isEmpty {
+        return byBundle
+    }
     return NSWorkspace.shared.runningApplications.filter {
-        $0.bundleIdentifier == geminiBundleID || $0.localizedName == "Gemini"
+        $0.localizedName == "Gemini" && !($0.bundleIdentifier?.contains("FinderSync") ?? false)
     }
 }
 
@@ -647,7 +710,10 @@ while true {
     // 1. 单次遍历所有已打开窗口（若当前视图已报额度上限或会话异常，则暂停点击 Allow）
     for win in windows {
         var scan = WindowScanResult()
-        scanWindow(win, appPolicy: appPolicy, result: &scan)
+        scanWindow(win, appPolicy: appPolicy, scanSidebar: false, result: &scan)
+        if scan.allowButton == nil && scan.pauseReason == nil {
+            scanSidebarChats(win, result: &scan)
+        }
         scans.append((win, scan))
 
         if let pauseReason = scan.pauseReason {
