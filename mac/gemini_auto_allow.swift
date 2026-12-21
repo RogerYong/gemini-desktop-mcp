@@ -176,11 +176,60 @@ struct WindowScanResult {
     var hasGoBackBtn = false
     var allowButton: (element: AXUIElement, label: String)?
     var hasDraft = false
+    var composeBox: AXUIElement?
+    var sendButton: AXUIElement?
+    var hasStopButton = false
+    var autoContinueMessage: String?
     var sidebarChatCount = 0
     var selectedChat: SidebarChat?
     var allSidebarChats: [SidebarChat] = []
     var pendingChats: [SidebarChat] = []
     var visitedChatNodes = 0
+}
+
+func isAutoContinuePrompt(_ raw: String) -> Bool {
+    let lower = raw.lowercased()
+    let limitKeywords = [
+        "工具调用次数已达上限",
+        "工具调用已达上限",
+        "调用次数已达上限",
+        "tool call limit",
+        "tool-call limit",
+        "maximum tool calls"
+    ]
+    let replyKeywords = [
+        "请回复「继续」",
+        "请回复“继续”",
+        "请回复\"继续\"",
+        "回复「继续」",
+        "回复“继续”",
+        "reply \"continue\"",
+        "reply 'continue'",
+        "reply continue"
+    ]
+    let hasLimit = limitKeywords.contains { lower.contains($0) }
+    let hasReply = replyKeywords.contains { lower.contains($0) }
+    return hasLimit && hasReply
+}
+
+func findEnabledSendButton(_ element: AXUIElement, depth: Int = 0) -> AXUIElement? {
+    if depth > 30 { return nil }
+    let role = getStringAttr(element, kAXRoleAttribute) ?? ""
+    if role == kAXOutlineRole || role == kAXMenuBarRole || role == "AXToolbar" || role == kAXScrollBarRole {
+        return nil
+    }
+    if role == kAXButtonRole && isElementEnabled(element) {
+        if matchLabel(element, targets: ["Send", "发送", "Send message", "发送消息", "Submit", "提交"], prefixes: ["Send,", "发送,"]) != nil {
+            return element
+        }
+        return nil
+    }
+    for child in getChildren(element).reversed() {
+        if let btn = findEnabledSendButton(child, depth: depth + 1) {
+            return btn
+        }
+    }
+    return nil
 }
 
 func isElementOrRowSelected(_ element: AXUIElement) -> Bool {
@@ -355,6 +404,12 @@ func scanWindow(
             result.allowButton = (element, label)
             return
         }
+        if !result.hasStopButton && matchLabel(element, targets: ["Stop", "停止", "Stop generating", "停止生成", "停止回复"]) != nil {
+            result.hasStopButton = true
+        }
+        if result.sendButton == nil && isElementEnabled(element) && matchLabel(element, targets: ["Send", "发送", "Send message", "发送消息", "Submit", "提交"], prefixes: ["Send,", "发送,"]) != nil {
+            result.sendButton = element
+        }
         if result.pauseReason == nil && depth <= 45 {
             if matchLabel(element, targets: ["Try again", "重试"]) != nil {
                 result.hasTryAgainBtn = true
@@ -369,10 +424,10 @@ func scanWindow(
     }
 
     if role == kAXStaticTextRole {
-        if result.pauseReason == nil && depth <= 45 {
-            let raw = (getStringAttr(element, kAXValueAttribute) ?? getStringAttr(element, kAXTitleAttribute) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !raw.isEmpty && raw.count <= 180 {
+        let raw = (getStringAttr(element, kAXValueAttribute) ?? getStringAttr(element, kAXTitleAttribute) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !raw.isEmpty {
+            if result.pauseReason == nil && depth <= 45 && raw.count <= 180 {
                 if raw == "Limit reached" ||
                    raw.hasPrefix("You've reached your") ||
                    raw.hasPrefix("You reached your") ||
@@ -381,6 +436,9 @@ func scanWindow(
                    raw.hasPrefix("额度已用完") {
                     result.pauseReason = raw
                 }
+            }
+            if result.autoContinueMessage == nil && depth <= 55 && raw.count <= 400 && isAutoContinuePrompt(raw) {
+                result.autoContinueMessage = raw
             }
         }
         return
@@ -398,6 +456,7 @@ func scanWindow(
                 placeholder.contains("问问")
 
             if isComposeBox {
+                result.composeBox = element
                 let val = (getStringAttr(element, kAXValueAttribute) ?? "")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 if !val.isEmpty && val != placeholder {
@@ -591,6 +650,19 @@ var inProgressPolicy: InProgressPolicy = {
     }
     return .background
 }()
+var autoContinueEnabled: Bool = {
+    guard let env = ProcessInfo.processInfo.environment["GEMINI_AUTO_CONTINUE"]?.lowercased() else {
+        return false
+    }
+    return env == "1" || env == "true" || env == "yes" || env == "on"
+}()
+var autoContinueMax: Int = {
+    if let env = ProcessInfo.processInfo.environment["GEMINI_AUTO_CONTINUE_MAX"],
+       let val = Int(env), val >= 1 {
+        return val
+    }
+    return 3
+}()
 let chatPrefixFilter = ProcessInfo.processInfo.environment["GEMINI_AUTO_ALLOW_CHAT_PREFIX"]
 
 let args = Array(CommandLine.arguments.dropFirst())
@@ -619,6 +691,19 @@ while i < args.count {
         if let parsed = InProgressPolicy(rawValue: val) {
             inProgressPolicy = parsed
         }
+    } else if arg == "--auto-continue" {
+        autoContinueEnabled = true
+    } else if arg == "--auto-continue-max", i + 1 < args.count {
+        if let val = Int(args[i + 1]), val >= 1 {
+            autoContinueMax = val
+        }
+        i += 2
+        continue
+    } else if arg.hasPrefix("--auto-continue-max=") {
+        let valStr = String(arg.dropFirst("--auto-continue-max=".count))
+        if let val = Int(valStr), val >= 1 {
+            autoContinueMax = val
+        }
     } else if arg == "--idle-seconds", i + 1 < args.count {
         if let val = Double(args[i + 1]), val >= 0 {
             idleThreshold = val
@@ -640,6 +725,8 @@ let nonApprovalCooldown: TimeInterval = 15.0
 let inProgressCooldown: TimeInterval = 20.0
 let brokenChatCooldown: TimeInterval = 60.0
 var cooldownUntil: [String: Date] = [:]
+var autoContinueCounts: [String: Int] = [:]
+var lastAutoContinueSignatures: [String: String] = [:]
 var lastLoggedPauseReason: String?
 var wasLocked = false
 
@@ -650,7 +737,7 @@ let trusted = AXIsProcessTrusted()
 let initialApps = getGeminiApps()
 let initialWindows = getGeminiWindows()
 
-print("[gemini_auto_allow] AXIsProcessTrusted=\(trusted), Gemini进程数=\(initialApps.count), 窗口数=\(initialWindows.count), AXObserver事件唤醒=已开启, 切回原会话=已开启, App授权策略=\(appPolicy.rawValue), InProgress巡检=\(inProgressPolicy.rawValue), 兜底轮询=\(interval)s, 审计日志=\(logFilePath)")
+print("[gemini_auto_allow] AXIsProcessTrusted=\(trusted), Gemini进程数=\(initialApps.count), 窗口数=\(initialWindows.count), AXObserver事件唤醒=已开启, 切回原会话=已开启, App授权策略=\(appPolicy.rawValue), InProgress巡检=\(inProgressPolicy.rawValue), AutoContinue=\(autoContinueEnabled ? "on(max=\(autoContinueMax))" : "off"), 兜底轮询=\(interval)s, 审计日志=\(logFilePath)")
 if let p = chatPrefixFilter, !p.isEmpty {
     print("[gemini_auto_allow] 会话前缀过滤=\(p)")
 }
@@ -740,6 +827,43 @@ while true {
         }
     } else if activePauseReason == nil {
         lastLoggedPauseReason = nil
+    }
+
+    // 1.5 若开启 --auto-continue，且当前视图无待审批按钮、未流式输出、无草稿、用户空闲，检测到工具调用次数上限提示则自动回复「继续」
+    if autoContinueEnabled && !clickedAny && activePauseReason == nil && !isUserInteractingWithGemini(idleThreshold: idleThreshold) {
+        for (win, scan) in scans {
+            guard !scan.hasDraft, !scan.hasStopButton,
+                  let promptText = scan.autoContinueMessage,
+                  let box = scan.composeBox else {
+                continue
+            }
+            let winTitle = getStringAttr(win, kAXTitleAttribute) ?? ""
+            let currentChat = scan.selectedChat ?? matchChatByWindowTitle(winTitle, chats: scan.allSidebarChats)
+            let chatKey = currentChat?.id ?? (winTitle.isEmpty ? "default" : winTitle)
+            if lastAutoContinueSignatures[chatKey] == promptText {
+                continue
+            }
+            let used = autoContinueCounts[chatKey] ?? 0
+            if used >= autoContinueMax {
+                continue
+            }
+            let setRes = AXUIElementSetAttributeValue(box, kAXValueAttribute as CFString, "继续" as CFTypeRef)
+            if setRes == .success {
+                runLoopSleep(0.2)
+                if let sendBtn = findEnabledSendButton(win) ?? scan.sendButton {
+                    if AXUIElementPerformAction(sendBtn, kAXPressAction as CFString) == .success {
+                        lastAutoContinueSignatures[chatKey] = promptText
+                        autoContinueCounts[chatKey] = used + 1
+                        let preview = String(promptText.prefix(80)).replacingOccurrences(of: "\n", with: " ")
+                        let label = currentChat?.label ?? (winTitle.isEmpty ? "当前视图" : winTitle)
+                        auditLog("已自动回复「继续」 [\(String(label.prefix(24)))] (\(used + 1)/\(autoContinueMax)) | 命中: \(preview)")
+                        clickedAny = true
+                        runLoopSleep(1.0)
+                        break
+                    }
+                }
+            }
+        }
     }
 
     // 2. 若当前视图无待审批按钮（且未处于限额/异常暂停），在用户未打字且无草稿时巡检后台会话，并在处理后切回原会话
