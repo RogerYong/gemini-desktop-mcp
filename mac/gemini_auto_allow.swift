@@ -299,13 +299,23 @@ func isApprovalButton(_ element: AXUIElement, appPolicy: AppPolicy) -> String? {
         return label
     }
 
-    // 2. Computer use 第三方 App 授权卡片：Always allow / Allow once
+    // 2. Computer use / MCP 授权卡片：Always allow / 在此对话中允许 / Allow once
     switch appPolicy {
     case .always:
         if let label = matchLabel(
             element,
-            targets: ["Always allow", "始终允许", "总是允许"],
-            prefixes: ["Always allow,", "始终允许,", "总是允许,"]
+            targets: [
+                "Always allow", "始终允许", "总是允许",
+                "在此对话中允许", "Allow for this chat", "Allow in this chat",
+                "Allow for this conversation", "Allow in this conversation"
+            ],
+            prefixes: [
+                "Always allow,", "始终允许,", "总是允许,",
+                "Always allow ", "始终允许 ", "总是允许 ",
+                "在此对话中允许,", "在此对话中允许 ",
+                "Allow for this chat", "Allow in this chat",
+                "Allow for this conversation", "Allow in this conversation"
+            ]
         ) {
             return label
         }
@@ -313,7 +323,7 @@ func isApprovalButton(_ element: AXUIElement, appPolicy: AppPolicy) -> String? {
         if let label = matchLabel(
             element,
             targets: ["Allow once", "允许一次"],
-            prefixes: ["Allow once,", "允许一次,"]
+            prefixes: ["Allow once,", "允许一次,", "Allow once ", "允许一次 "]
         ) {
             return label
         }
