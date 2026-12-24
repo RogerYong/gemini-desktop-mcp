@@ -336,7 +336,19 @@ func isApprovalButton(_ element: AXUIElement, appPolicy: AppPolicy) -> String? {
     return nil
 }
 
-// 单次遍历收集窗口状态（逆序优先命中最新消息，找到 Allow 或达到节点上限后立即早停，大幅降低对 Gemini 主线程的卡顿）
+func isSessionErrorCard(for button: AXUIElement) -> Bool {
+    let summary = extractCardSummary(for: button).lowercased()
+    let hasErrorPhrase =
+        summary.contains("something went wrong") ||
+        summary.contains("ended unexpectedly") ||
+        summary.contains("会话异常") ||
+        summary.contains("出错了") ||
+        summary.contains("出现错误") ||
+        summary.contains("发生错误")
+    return hasErrorPhrase
+}
+
+// In scanWindow button check:
 func scanWindow(
     _ element: AXUIElement,
     appPolicy: AppPolicy,
@@ -411,13 +423,12 @@ func scanWindow(
             result.sendButton = element
         }
         if result.pauseReason == nil && depth <= 45 {
-            if matchLabel(element, targets: ["Try again", "重试"]) != nil {
-                result.hasTryAgainBtn = true
-            } else if matchLabel(element, targets: ["Go back", "返回"]) != nil {
-                result.hasGoBackBtn = true
-            }
-            if result.hasTryAgainBtn && result.hasGoBackBtn {
-                result.pauseReason = "会话异常结束 (Something went wrong)"
+            let isRetry = matchLabel(element, targets: ["Try again", "重试"]) != nil
+            let isGoBack = matchLabel(element, targets: ["Go back", "返回"]) != nil
+            if isRetry || isGoBack {
+                if isSessionErrorCard(for: element) {
+                    result.pauseReason = "会话异常结束 (Something went wrong)"
+                }
             }
         }
         return
@@ -798,7 +809,7 @@ while true {
     for win in windows {
         var scan = WindowScanResult()
         scanWindow(win, appPolicy: appPolicy, scanSidebar: false, result: &scan)
-        if scan.allowButton == nil && scan.pauseReason == nil {
+        if scan.allowButton == nil {
             scanSidebarChats(win, result: &scan)
         }
         scans.append((win, scan))
@@ -822,17 +833,21 @@ while true {
 
     if let reason = activePauseReason, !clickedAny {
         if lastLoggedPauseReason != reason {
-            auditLog("检测到「\(reason)」，已暂停自动点击 Allow（恢复或切走后自动继续）")
+            auditLog("检测到「\(reason)」，已跳过当前异常会话（仍继续巡检其他正常后台会话）")
             lastLoggedPauseReason = reason
         }
     } else if activePauseReason == nil {
+        if lastLoggedPauseReason != nil {
+            auditLog("异常状态已清除，已恢复正常监听")
+        }
         lastLoggedPauseReason = nil
     }
 
-    // 1.5 若开启 --auto-continue，且当前视图无待审批按钮、未流式输出、无草稿、用户空闲，检测到工具调用次数上限提示则自动回复「继续」
-    if autoContinueEnabled && !clickedAny && activePauseReason == nil && !isUserInteractingWithGemini(idleThreshold: idleThreshold) {
+    // 1.5 若开启 --auto-continue，且该窗口未暂停、无待审批按钮、未流式输出、无草稿、用户空闲，检测到工具调用次数上限提示则自动回复「继续」
+    if autoContinueEnabled && !clickedAny && !isUserInteractingWithGemini(idleThreshold: idleThreshold) {
         for (win, scan) in scans {
-            guard !scan.hasDraft, !scan.hasStopButton,
+            guard scan.pauseReason == nil,
+                  !scan.hasDraft, !scan.hasStopButton,
                   let promptText = scan.autoContinueMessage,
                   let box = scan.composeBox else {
                 continue
@@ -866,8 +881,8 @@ while true {
         }
     }
 
-    // 2. 若当前视图无待审批按钮（且未处于限额/异常暂停），在用户未打字且无草稿时巡检后台会话，并在处理后切回原会话
-    if !clickedAny && activePauseReason == nil && !isUserInteractingWithGemini(idleThreshold: idleThreshold) {
+    // 2. 若当前视图无待审批按钮，在用户未打字且无草稿时巡检后台会话（即使当前窗口报错也跳过它并继续巡检其他正常会话）
+    if !clickedAny && !isUserInteractingWithGemini(idleThreshold: idleThreshold) {
         let now = Date()
         let allowInProgressSwitch: Bool = {
             switch inProgressPolicy {
@@ -879,6 +894,10 @@ while true {
         for (win, scan) in scans {
             let winTitle = getStringAttr(win, kAXTitleAttribute) ?? ""
             let originalChat = scan.selectedChat ?? matchChatByWindowTitle(winTitle, chats: scan.allSidebarChats)
+            let isCurrentWindowPaused = (scan.pauseReason != nil)
+            if isCurrentWindowPaused, let orig = originalChat {
+                cooldownUntil[orig.id] = Date().addingTimeInterval(brokenChatCooldown)
+            }
             let isNewChat = (scan.sidebarChatCount > 0 && originalChat == nil && isNewChatWindowTitle(winTitle))
             if scan.hasDraft || isNewChat {
                 continue
@@ -917,7 +936,7 @@ while true {
                         let preview = String(chat.label.prefix(24))
                         auditLog("会话「\(preview)」处于「\(pauseReason)」，跳过并冷却 60s")
                         cooldownUntil[chat.id] = Date().addingTimeInterval(brokenChatCooldown)
-                        if let orig = originalChat, orig.id != chat.id {
+                        if !isCurrentWindowPaused, let orig = originalChat, orig.id != chat.id {
                             _ = AXUIElementPerformAction(orig.element, kAXPressAction as CFString)
                         }
                         continue
@@ -929,7 +948,7 @@ while true {
                             auditLog("已自动点击 [\(preview)] \(btn.label) | 摘要: \(summary)")
                             clickedAny = true
                             runLoopSleep(0.6)
-                            if let orig = originalChat, orig.id != chat.id {
+                            if !isCurrentWindowPaused, let orig = originalChat, orig.id != chat.id {
                                 _ = AXUIElementPerformAction(orig.element, kAXPressAction as CFString)
                             }
                             break
@@ -937,7 +956,7 @@ while true {
                     } else {
                         let cd = chat.isNeedsAttention ? nonApprovalCooldown : inProgressCooldown
                         cooldownUntil[chat.id] = Date().addingTimeInterval(cd)
-                        if let orig = originalChat, orig.id != chat.id {
+                        if !isCurrentWindowPaused, let orig = originalChat, orig.id != chat.id {
                             _ = AXUIElementPerformAction(orig.element, kAXPressAction as CFString)
                         }
                     }
