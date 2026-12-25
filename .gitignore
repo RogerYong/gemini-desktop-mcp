@@ -24,5 +24,6 @@ mcp-auth-proxy.exe.version.json
 
 # macOS 本地编译产物
 mac/gemini_auto_allow
+mac/agy_auto_resume
 *.dSYM
 .DS_Store

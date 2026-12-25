@@ -199,3 +199,29 @@ macOS 锁屏或合盖休眠后图形会话会挂起，导致 `AXUIElement` 无�
 - **有外接显示器**：接通电源并连接外接显示器，使用原生合盖模式（Clamshell Mode）即可保持唤醒；在 **系统设置 → 锁定屏幕** 中调长关闭显示器时间。
 - **无外接显示器（Amphetamine）**：安装 App Store 免费的 **Amphetamine**，开启会话后**取消勾选「当显示器关闭时允许系统睡眠」（Allow system sleep when display is closed）**，并保持接通电源（Apple Silicon 如需合盖后插拔电源不休眠，可按提示安装 Power Protect）。
 - **命令行临时方案**：`sudo pmset -a disablesleep 1`（**不用或装包前务必执行 `sudo pmset -a disablesleep 0` 恢复**）。
+
+---
+
+## 第八步：可选工具 —— Antigravity（agy）配额恢复自动续跑（`agy_auto_resume`）
+
+Antigravity 桌面端触发基础模型配额上限（`Individual quota reached` / `已达到基础模型配额上限`）后默认不会在配额刷新时自动继续。仓库内置的 `agy_auto_resume` 通过原生 `AXUIElement`（自动为 Electron/Chromium 开启 `AXManualAccessibility`）监听配额卡片并在刷新后自动续跑：
+
+- **自动解析刷新时间**：优先解析配额卡片中的绝对刷新时间（如 `2026/12/26 00:10:16`），其次解析 `Resets in 3h20m57s` 这类相对倒计时，默认额外增加 `+15s` 缓冲。
+- **到点自动刷新并续跑**：先点击配额卡片的「刷新」（不会误点「启用超额用量」），重扫确认限额已解除后向输入框发送续跑指令（默认「继续」）；`auto` 模式优先纯后台 AX 写入，若富文本输入框不响应 `AXValue` 则在用户空闲时短暂切前景粘贴（自动备份并还原原剪贴板）再切回原应用。
+- **防休眠与防打断**：等待期间通过 `IOPMAssertion` 阻止系统空闲休眠；锁屏自动暂停、解锁立即恢复；检测到你正在操作、输入框有草稿或 Agent 正在生成时自动跳过。审计日志写入 `/tmp/agy_auto_resume.log`。
+
+```bash
+chmod +x mac/agy_auto_resume.sh
+
+# 先干跑一次确认能识别到配额卡片和刷新时间
+./mac/agy_auto_resume.sh --dry-run
+
+# 常驻监听（配额恢复后自动点刷新并发送“继续”）
+./mac/agy_auto_resume.sh --prompt "继续"
+
+# 手动指定时间，成功续跑一次后退出
+./mac/agy_auto_resume.sh --at "2026/12/26 00:10:16" --once
+
+# 排查界面更新后的 AX 树结构
+./mac/agy_auto_resume.sh --dump-tree
+```

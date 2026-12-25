@@ -35,7 +35,9 @@ Gemini Mac 桌面端已内置基础的本地文件读写、命令执行与 Compu
 │   ├── start-proxy.sh             # 在沙盒外终端启动 mcp-proxy（127.0.0.1:8080）
 │   ├── install-launchagent.sh     # 注册 macOS LaunchAgent 实现登录后自动常驻启动
 │   ├── gemini_auto_allow.swift    # 原生 AXUIElement 单次遍历自动审批（多会话切换/防打断/异常暂停/解锁恢复）
-│   └── gemini_auto_allow.sh       # 自动编译并启动 gemini_auto_allow 的入口脚本
+│   ├── gemini_auto_allow.sh       # 自动编译并启动 gemini_auto_allow 的入口脚本
+│   ├── agy_auto_resume.swift      # 原生 AXUIElement 监听 Antigravity 配额上限并在刷新后自动续跑
+│   └── agy_auto_resume.sh         # 自动编译并启动 agy_auto_resume 的入口脚本
 └── windows/
     ├── README.md                  # Windows Remote MCP 架构、脚本运维与踩坑清单
     ├── servers.json               # cua-driver + desktop-commander@0.3.5 配置
