@@ -328,6 +328,20 @@ struct AgyWindowScan {
         }
         return "quota"
     }
+
+    var allSignatures: Set<String> {
+        var set: Set<String> = []
+        if let abs = parsedAbsoluteTime {
+            set.insert("abs:\(abs.matchedText)")
+        }
+        for t in quotaTexts {
+            set.insert("txt:\(t.prefix(80))")
+        }
+        if set.isEmpty {
+            set.insert("quota")
+        }
+        return set
+    }
 }
 
 func isQuotaBannerText(_ lower: String) -> Bool {
@@ -860,6 +874,7 @@ struct ArmedTask {
     var fireAt: Date
     var attempts: Int = 0
     var lastStatusLog: Date = .distantPast
+    var associatedSignatures: Set<String> = []
 }
 
 var armed: ArmedTask?
@@ -912,37 +927,52 @@ while true {
 
     let now = Date()
 
+    // 清理已过期的冷却签名
+    cooldownSignatures = cooldownSignatures.filter { $0.value > now }
+
     // 自动从 UI 识别配额刷新时间并装弹（如果尚未手动设定，或发现了新的绝对刷新时间）
     if let tp = targetPair, tp.scan.isQuotaLimited {
         let sig = tp.scan.signature
-        if let cdUntil = cooldownSignatures[sig], now < cdUntil {
-            // 已成功处理过同一配额事件，冷却中跳过
+        let allSigs = tp.scan.allSignatures
+        let isAnyCooling = allSigs.contains { (cooldownSignatures[$0] ?? .distantPast) > now }
+        let isSigCooling = (cooldownSignatures[sig] ?? .distantPast) > now
+
+        if var current = armed, current.signature == sig {
+            // 持续记录同一轮配额事件在屏幕上出现过的所有文案签名（含横幅与聊天历史里的 Resets in ...）
+            current.associatedSignatures.formUnion(allSigs)
+            armed = current
+        } else if isSigCooling || (!tp.scan.quotaBannerDetected && isAnyCooling) {
+            // 已处理过的同一配额事件（包括横幅消失后仍留在聊天记录里的旧 Resets in ...），跳过避免重复排程
         } else if let parsed = tp.scan.bestResetTime {
             let fireAt = parsed.date.addingTimeInterval(bufferSeconds)
             if armed == nil {
-                armed = ArmedTask(signature: sig, fireAt: fireAt)
+                armed = ArmedTask(signature: sig, fireAt: fireAt, associatedSignatures: allSigs)
                 let src = parsed.isAbsolute ? "绝对时间 \(parsed.matchedText)" : "倒计时 \(parsed.matchedText)"
                 auditLog("检测到配额上限（\(src)），已自动排程于 \(auditDf.string(from: fireAt))（含 +\(Int(bufferSeconds))s 缓冲，剩余 \(formatDuration(fireAt.timeIntervalSinceNow))）自动刷新并继续")
                 if preventSleep {
                     sleepBlocker.enable(reason: "agy_auto_resume waiting for quota reset")
                 }
             } else if parsed.isAbsolute, var current = armed, current.signature != sig, !current.signature.hasPrefix("manual:") {
-                current.fireAt = fireAt
-                armed = ArmedTask(signature: sig, fireAt: fireAt)
+                current.associatedSignatures.formUnion(allSigs)
+                armed = ArmedTask(signature: sig, fireAt: fireAt, associatedSignatures: current.associatedSignatures)
                 auditLog("检测到更新后的配额刷新时间（\(parsed.matchedText)），已重新排程于 \(auditDf.string(from: fireAt))")
             }
         } else if armed == nil {
             // 检测到配额上限文本但没解析出时间，每 60s 尝试点一次刷新检查是否恢复
             let fallbackFire = now.addingTimeInterval(60)
-            armed = ArmedTask(signature: sig, fireAt: fallbackFire)
+            armed = ArmedTask(signature: sig, fireAt: fallbackFire, associatedSignatures: allSigs)
             auditLog("检测到配额上限（未解析到具体刷新时间），将在 60s 后尝试刷新并检查")
             if preventSleep {
                 sleepBlocker.enable(reason: "agy_auto_resume waiting for quota reset")
             }
         }
     } else if let current = armed, !current.signature.hasPrefix("manual:"), targetPair != nil {
-        // 如果之前因 UI 限额排程，但用户已手动解锁/切号/横幅消失且正在生成，则解除排程
+        // 如果之前因 UI 限额排程，但用户已手动解锁/切号/横幅消失且正在生成，则解除排程并冷却相关签名
         if let tp = targetPair, tp.scan.hasStopButton {
+            let expiry = Date().addingTimeInterval(6 * 3600)
+            for s in current.associatedSignatures.union(tp.scan.allSignatures) {
+                cooldownSignatures[s] = expiry
+            }
             auditLog("检测到任务已恢复运行，自动取消当前等待排程")
             armed = nil
             sleepBlocker.disable()
@@ -985,8 +1015,11 @@ while true {
             )
 
             if ok {
-                // 冷却同一签名 5 分钟，避免旧聊天记录里的文字被重复触发
-                cooldownSignatures[task.signature] = Date().addingTimeInterval(300)
+                // 冷却本轮涉及的所有签名（含绝对时间横幅与聊天历史里的旧 Resets in ...），避免旧消息误触发下一轮
+                let expiry = Date().addingTimeInterval(6 * 3600)
+                for s in task.associatedSignatures.union(tp.scan.allSignatures) {
+                    cooldownSignatures[s] = expiry
+                }
                 armed = nil
                 sleepBlocker.disable()
                 if runOnce {
@@ -998,7 +1031,10 @@ while true {
             } else {
                 if task.attempts >= maxRetriesPerEpisode {
                     auditLog("已连续重试 \(maxRetriesPerEpisode) 次仍未成功续跑，暂停本轮排程等待下一次状态变化")
-                    cooldownSignatures[task.signature] = Date().addingTimeInterval(180)
+                    let expiry = Date().addingTimeInterval(1800)
+                    for s in task.associatedSignatures.union(tp.scan.allSignatures) {
+                        cooldownSignatures[s] = expiry
+                    }
                     armed = nil
                     sleepBlocker.disable()
                 } else {
