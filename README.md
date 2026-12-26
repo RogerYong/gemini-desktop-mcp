@@ -57,6 +57,7 @@ Gemini Mac 桌面端已内置基础的本地文件读写、命令执行与 Compu
   ./mac/install-launchagent.sh
   ```
 - **Windows（Tailscale Funnel + OAuth 2.1 远程接入）**：见 [windows/README.md](windows/README.md)。
+- **Windows 网络排障（Clash 关闭 TUN 时 Gemini 桌面端报网络错误）**：见 [windows/README.md](windows/README.md) 的「网络排障：Clash 关闭 TUN 时让 Gemini 走系统代理」一节。
 
 ## 安全提示
 

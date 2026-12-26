@@ -106,6 +106,51 @@ tailscale funnel --bg 8443
 
 > 注：`tailscale funnel reset` 是 `v1.104.7` help 中明确列出的子命令（`SUBCOMMANDS: status | reset`），`tailscale funnel 8443 off` / `--https=443 off` 在该版本 help 中未列出，请勿依赖。
 
+### 网络排障：Clash 关闭 TUN 时让 Gemini 走系统代理
+
+Gemini Windows 桌面端（v1.29.3 实测）同时使用两套网络栈：
+
+- **Electron 渲染/网络服务**：遵循 Windows 系统代理（WinINET），流量进入 Clash 混合端口（如 `127.0.0.1:7897`）。
+- **主进程原生 Argo/libcurl 网络栈**：负责 OAuth token 刷新、cookie exchange、后台 flag 轮询等。默认**不读取 Windows 系统代理，也不采用 `HTTPS_PROXY`/`HTTP_PROXY` 环境变量**，会直接 TCP 连接 Google IP 的 443 端口。
+
+因此当 Clash **关闭 TUN、只开系统代理**时，界面/部分请求正常，但原生网络栈会超时并导致整体网络异常：
+
+```text
+[ERROR] [curl_api.cc:192] Remapped curl code 28 to 86
+oauth_credential.cc: Failed to refresh access token. Transport error: 86
+DEADLINE_EXCEEDED: TIMEOUT_EXCEEDED
+Background HTTP flag poll timed out: timeoutMs= 15000
+```
+
+- 日志位置：`%LOCALAPPDATA%\Google\Gemini\logs\gemini.log`
+- 连接特征：`Gemini.exe` 主进程直接连接 Google IP 的 443 端口并卡在 `SynSent`，Clash 连接列表里看不到这些请求；开启 TUN 时裸连接被虚拟网卡接管，所以表现正常。
+
+**修复**：写入当前用户注册表（原生配置加载器 `preference_store_win.cc` 读取 `Software\Google\GeminiApp` 下的 `EnableProxyResolver`，并传给 `argoLib.initialize` 启用 proxy resolver），然后完全退出并重启 Gemini：
+
+```powershell
+$key = 'HKCU:\Software\Google\GeminiApp'
+New-Item -Path $key -Force | Out-Null
+New-ItemProperty -Path $key -Name EnableProxyResolver -PropertyType DWord -Value 1 -Force | Out-Null
+
+Get-Process Gemini -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Sleep -Seconds 2
+Start-Process "$env:LOCALAPPDATA\Google\Gemini\Gemini.exe"
+```
+
+**验证**（保持 TUN 关闭、系统代理开启）：
+
+- `gemini.log` 出现 `ArgoLib::Initialize: SysConfig{release_channel=PROD, enable_proxy_resolver=1}`、`Enabling proxy resolver`，随后 `Received access token for '...'` 成功，不再有 `Remapped curl code 28 to 86`。
+- Clash 连接列表里 `Gemini.exe` 的 `www.googleapis.com`、`accounts.google.com`、`gemini.google.com` 等连接均走代理链路。
+- `Get-NetTCPConnection` 不再出现 Gemini 主进程直连 Google IP 卡在 `SynSent`。
+
+**撤销**：删除该用户级注册表值并重启 Gemini（或改回开启 TUN）：
+
+```powershell
+Remove-ItemProperty -Path 'HKCU:\Software\Google\GeminiApp' -Name EnableProxyResolver
+```
+
+> 仅修改当前用户（`HKCU`），不影响其它用户，Gemini 升级后仍保留。该问题仅涉及 Gemini 原生网络栈；直接读取 `HTTPS_PROXY` 等环境变量的 CLI 工具（如 Claude Code、Codex CLI）不需要此注册表项。
+
 ---
 
 ## 端到端验证
