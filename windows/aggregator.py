@@ -18,6 +18,7 @@ read content[] still receive structured fields (target_id, tab_id, etc.).
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import sys
 from contextlib import AsyncExitStack
@@ -82,7 +83,35 @@ def _compact_description(desc: str | None) -> str | None:
     return head + " ..."
 
 
-server = Server("windows-mcp-all")
+# Matches MCPControl's three-node bridge emblem (see make-icon.ps1).
+_ICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+    '<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">'
+    '<stop offset="0%" stop-color="#1c2330"/>'
+    '<stop offset="100%" stop-color="#10141d"/>'
+    '</linearGradient></defs>'
+    '<rect x="4" y="4" width="56" height="56" rx="14" fill="url(#bg)" '    'stroke="#34d399" stroke-opacity="0.65" stroke-width="2.2"/>'
+    '<g stroke="#38bdf8" stroke-opacity="0.88" stroke-width="3.8" '    'stroke-linecap="round">'
+    '<line x1="32" y1="16.6" x2="17.9" y2="43.5"/>'
+    '<line x1="32" y1="16.6" x2="46.1" y2="43.5"/>'
+    '<line x1="17.9" y1="43.5" x2="46.1" y2="43.5"/>'
+    '</g>'
+    '<circle cx="32" cy="16.6" r="6.1" fill="#34d399"/>'
+    '<circle cx="17.9" cy="43.5" r="6.1" fill="#38bdf8"/>'
+    '<circle cx="46.1" cy="43.5" r="6.1" fill="#e0f2fe"/>'
+    '<circle cx="32" cy="33.3" r="2.9" fill="#34d399" fill-opacity="0.94"/>'
+    '</svg>'
+)
+_SERVER_ICON = types.Icon(
+    src="data:image/svg+xml;base64," + base64.b64encode(_ICON_SVG.encode("utf-8")).decode("ascii"),
+    mimeType="image/svg+xml",
+    sizes=["any"],
+)
+
+server = Server(
+    "windows-mcp-all",
+    icons=[_SERVER_ICON],
+)
 
 _lock = asyncio.Lock()
 _tool_routes: dict[str, tuple[str, str]] = {}
