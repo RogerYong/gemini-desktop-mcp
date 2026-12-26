@@ -1,4 +1,4 @@
-﻿import Cocoa
+import Cocoa
 import ApplicationServices
 import CoreGraphics
 import IOKit.pwr_mgt
@@ -269,6 +269,82 @@ func parseAtTime(_ raw: String) -> Date? {
     return nil
 }
 
+func findSidebarChat(_ root: AXUIElement, keyword: String) -> (AXUIElement, String)? {
+    let kw = keyword.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if kw.isEmpty { return nil }
+    var visited = 0
+    var fallbackMatch: (AXUIElement, String)?
+
+    func walk(_ el: AXUIElement, _ depth: Int, _ parent: AXUIElement?) {
+        if depth > 45 || visited > 3000 { return }
+        visited += 1
+        let role = axString(el, kAXRoleAttribute as String) ?? ""
+        let label = labelOf(el)
+        let val = axString(el, kAXValueAttribute as String) ?? ""
+        let text = !label.isEmpty ? label : val
+        let lower = text.lowercased()
+        let frame = axFrame(el)
+
+        // Sidebar chats usually live on the left side of the window (x < 420)
+        let inSidebar = (frame?.origin.x ?? 0) < 420
+        if inSidebar && !lower.isEmpty && lower.contains(kw) {
+            if role == kAXButtonRole as String || role == kAXRowRole as String || role == "AXLink" || role == kAXGroupRole as String {
+                if fallbackMatch == nil { fallbackMatch = (el, text) }
+            } else if role == kAXStaticTextRole as String, let p = parent {
+                if fallbackMatch == nil { fallbackMatch = (p, text) }
+            }
+        }
+        for child in axChildren(el) { walk(child, depth + 1, el) }
+    }
+
+    walk(root, 0, nil)
+    return fallbackMatch
+}
+
+func triggerSend(_ app: NSRunningApplication, _ appEl: AXUIElement, chatName: String?, allowEmpty: Bool, fallbackPrompt: String?) -> Bool {
+    let tag = chatName.map { "[\($0)] " } ?? ""
+    for attempt in 1...60 {
+        let st = scanWindow(appEl)
+        if st.stopBtn != nil {
+            log("\(tag)等待中 (\(attempt)/60): Codex 仍在生成中，10s 后重试...")
+            runLoopSleep(10)
+            continue
+        }
+        var currentDraft = st.draftText
+        if currentDraft.isEmpty, let fp = fallbackPrompt, !fp.isEmpty, let inputEl = st.inputEl {
+            let setRes = AXUIElementSetAttributeValue(inputEl, kAXValueAttribute as CFString, fp as CFTypeRef)
+            if setRes == .success {
+                log("\(tag)输入框为空，已填入回退提示词（长度 \(fp.count)）")
+                runLoopSleep(0.4)
+                currentDraft = fp
+            } else {
+                log("\(tag)警告: 写入回退提示词失败 (\(setRes.rawValue))")
+            }
+        }
+        if !allowEmpty && st.inputEl != nil && currentDraft.isEmpty {
+            log("\(tag)中止: 检测到输入框为空且未提供 --fallback-prompt，已跳过。")
+            return false
+        }
+        let stAfter = (currentDraft != st.draftText) ? scanWindow(appEl) : st
+        if let btn = stAfter.sendBtn, axBool(btn, kAXEnabledAttribute as String) {
+            app.activate()
+            runLoopSleep(0.25)
+            let res = AXUIElementPerformAction(btn, kAXPressAction as CFString)
+            if res == .success {
+                log("\(tag)成功: 已点击发送按钮「\(stAfter.sendName)」（草稿长度 \(currentDraft.count)）。")
+                return true
+            }
+            log("\(tag)警告: AXPress 失败 (\(res.rawValue))，5s 后重试...")
+            runLoopSleep(5)
+            continue
+        }
+        log("\(tag)等待中 (\(attempt)/60): 未找到可用的发送按钮，5s 后重试...")
+        runLoopSleep(5)
+    }
+    log("\(tag)ERROR: 超过最大重试次数仍未成功触发发送。")
+    return false
+}
+
 // MARK: - Main
 
 var targetAt: Date?
@@ -277,6 +353,8 @@ var dryRun = false
 var dumpTree = false
 var allowEmpty = false
 var explicitWait = false
+var chatKeywords: [String] = []
+var fallbackPrompt: String?
 
 let args = Array(CommandLine.arguments.dropFirst())
 var i = 0
@@ -294,15 +372,26 @@ while i < args.count {
     case "--buffer-sec" where i + 1 < args.count:
         i += 1
         bufferSec = max(0, Double(args[i]) ?? 30)
+    case "--chats" where i + 1 < args.count:
+        i += 1
+        chatKeywords = args[i].split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    case "--fallback-prompt" where i + 1 < args.count:
+        i += 1
+        fallbackPrompt = args[i]
     case "--dry-run": dryRun = true
     case "--dump-tree": dumpTree = true
     case "--allow-empty": allowEmpty = true
     case "-h", "--help":
-        print("用法: codex_auto_resume.sh [--at HH:MM | --wait-minutes N] [--buffer-sec 30] [--dry-run] [--dump-tree] [--allow-empty]")
+        print("用法: codex_auto_resume.sh [--at HH:MM | --wait-minutes N] [--buffer-sec 30] [--chats \"kw1,kw2\"] [--fallback-prompt \"继续\"] [--dry-run] [--dump-tree] [--allow-empty]")
         exit(0)
     default: break
     }
     i += 1
+}
+
+if !AXIsProcessTrusted() {
+    log("ERROR: 当前进程没有 macOS 辅助功能（Accessibility）权限，无法读取或操作 Codex 窗口。请在 系统设置 → 隐私与安全性 → 辅助功能 中授权终端或运行宿主。")
+    exit(6)
 }
 
 guard let app = findCodexApp() else {
@@ -322,6 +411,13 @@ if dryRun {
     let sendState = st.sendBtn.map { axBool($0, kAXEnabledAttribute as String) ? "ENABLED" : "DISABLED" } ?? "MISSING"
     let resetStr = st.resetAt.map { auditDf.string(from: $0) } ?? "none"
     log("DRY-RUN: Input=\(st.inputEl != nil ? "OK" : "MISSING") | DraftLen=\(st.draftText.count) | StopBtn=\(st.stopBtn != nil ? "VISIBLE" : "none") | SendBtn=\(sendState)('\(st.sendName)') | UsageBtn=\(st.usageBtn != nil ? "OK" : "MISSING") | ResetAt=\(resetStr)")
+    for kw in chatKeywords {
+        if let (_, matched) = findSidebarChat(appEl, keyword: kw) {
+            log("DRY-RUN CHAT '\(kw)': MATCHED '\(matched)'")
+        } else {
+            log("DRY-RUN CHAT '\(kw)': NOT FOUND")
+        }
+    }
     exit(0)
 }
 
@@ -368,32 +464,29 @@ while Date() < fireAt {
 }
 
 log("已到达恢复时间，正在检查状态并准备点击发送...")
-for attempt in 1...60 {
-    let st = scanWindow(appEl)
-    if st.stopBtn != nil {
-        log("等待中 (\(attempt)/60): Codex 仍在生成中，10s 后重试...")
-        runLoopSleep(10)
-        continue
-    }
-    if !allowEmpty && st.inputEl != nil && st.draftText.isEmpty {
-        log("中止: 检测到输入框为空，已取消发送。")
-        exit(4)
-    }
-    if let btn = st.sendBtn, axBool(btn, kAXEnabledAttribute as String) {
-        app.activate(options: [.activateIgnoringOtherApps])
-        runLoopSleep(0.25)
-        let res = AXUIElementPerformAction(btn, kAXPressAction as CFString)
-        if res == .success {
-            log("成功: 已点击发送按钮「\(st.sendName)」（未改动原草稿，长度 \(st.draftText.count)）。")
-            exit(0)
+if chatKeywords.isEmpty {
+    exit(triggerSend(app, appEl, chatName: nil, allowEmpty: allowEmpty, fallbackPrompt: fallbackPrompt) ? 0 : 4)
+} else {
+    var allOk = true
+    for kw in chatKeywords {
+        guard let (el, matched) = findSidebarChat(appEl, keyword: kw) else {
+            log("[\(kw)] 未在左侧边栏找到匹配会话，跳过。")
+            allOk = false
+            continue
         }
-        log("警告: AXPress 失败 (\(res.rawValue))，5s 后重试...")
-        runLoopSleep(5)
-        continue
+        app.activate()
+        runLoopSleep(0.2)
+        let pressRes = AXUIElementPerformAction(el, kAXPressAction as CFString)
+        if pressRes != .success {
+            log("[\(kw)] 切换到「\(matched)」失败 (AXPress \(pressRes.rawValue))，跳过。")
+            allOk = false
+            continue
+        }
+        log("[\(kw)] 已切换到会话「\(matched)」，等待加载...")
+        runLoopSleep(1.2)
+        let ok = triggerSend(app, appEl, chatName: kw, allowEmpty: allowEmpty, fallbackPrompt: fallbackPrompt)
+        if !ok { allOk = false }
+        runLoopSleep(1.0)
     }
-    log("等待中 (\(attempt)/60): 未找到可用的发送按钮，5s 后重试...")
-    runLoopSleep(5)
+    exit(allOk ? 0 : 5)
 }
-
-log("ERROR: 超过最大重试次数仍未成功触发发送。")
-exit(5)
