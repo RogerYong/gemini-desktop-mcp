@@ -4,7 +4,9 @@
       "enabled": true,
       "command": "cua-driver",
       "args": [
-        "mcp"
+        "mcp",
+        "--grant",
+        "existing-profile"
       ],
       "transportType": "stdio"
     },

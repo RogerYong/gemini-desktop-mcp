@@ -85,7 +85,7 @@ function Get-TailscaleDomain {
 }
 
 $ExternalHost = $null
-for ($attempt = 1; $attempt -le 12; $attempt++) {
+for ($attempt = 1; $attempt -le 60; $attempt++) {
     $ExternalHost = Get-TailscaleDomain
     if ($ExternalHost) { break }
     if ($attempt -eq 1) { Write-State 'Waiting for Tailscale DNSName (MagicDNS)...' }

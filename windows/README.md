@@ -189,3 +189,8 @@ curl.exe --noproxy '*' -i -s -X POST "https://<machine>.<tailnet>.ts.net/servers
     - 内置 `set_config_value` 允许模型在运行时修改自身配置（如放宽目录限制），仅在完全信任的场景下启用。
     - 固定版本 `0.3.5`，避免 `@latest` 重启时静默升级导致行为变化。
 11. **`desktop-commander` 的错误与退出码行为**：命令失败时 `isError` 仍可能为 `false`，且退出码需在后续 `read_process_output` 中查看（且并非完全准确）。关键命令建议在末尾显式打印退出码（如 `; "EXIT=$LASTEXITCODE"`）。
+12. **`mcp-proxy` 需修补 `_with_structured_content_text()` 才能透传 `cua-driver` 结构化字段**：`cua-driver` 按 MCP 2025-06-18 规范，在 `content` 中只返回简短摘要文本，把 `target_id`、`tab_id`、`detail.next_call` 等关键字段放在 `structuredContent`；但 Gemini 客户端目前仅消费 `content`，而 `mcp-proxy`（`0.15.2`）的 `%APPDATA%\uv\tools\mcp-proxy\Lib\site-packages\mcp_proxy\proxy_server.py` 默认只在 `result.content` **无任何非空 `TextContent` 时**才把 `structuredContent` 序列化附加到 `content`。
+    - **改法**：将 `_with_structured_content_text()` 中的判断 `if result.structuredContent is not None and not any(...):` 改为 `if result.structuredContent is not None:`，使所有 `structuredContent` 均作为 JSON `TextContent` 附加透传，改完后执行 `start-all.ps1 -Restart` 生效。
+    - **注意**：每次执行 `uv tool upgrade mcp-proxy` 覆盖该文件后，需重新应用此补丁。
+13. **接管已打开浏览器需要 `--grant existing-profile`**：`servers.json` 中 `desktop.args` 必须包含 `"--grant", "existing-profile"`，否则 `browser_prepare` 会因缺少授权拒绝附着到用户现有的 Edge/Chrome 窗口。
+14. **开机自启等待 Tailscale MagicDNS 超时**：冷启动登录后网络与 Tailscale 客户端初始化较慢，早期 60 秒超时会导致 `MCP-Stack-AutoStart` 报错退出（`LastTaskResult: 1`）。`start-all.ps1` 已将等待 `Self.DNSName` 的重试延长至 `60 × 5s`（5 分钟），`register-task.ps1` 也为 `AtLogOn` 触发器增加了 `PT30S` 延迟。
