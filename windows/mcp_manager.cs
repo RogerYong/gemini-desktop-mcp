@@ -43,6 +43,10 @@ namespace McpControlPanel
         public string LiveServers = "-";
         public string ConfigServers = "-";
         public bool ServersMismatch;
+        public bool GeminiAutoUp;
+        public int GeminiAutoPid;
+        public bool CodexAutoUp;
+        public int CodexAutoPid;
         public string RecentLog = "";
     }
 
@@ -52,6 +56,8 @@ namespace McpControlPanel
         private readonly string _startScript;
         private readonly string _stopScript;
         private readonly string _registerScript;
+        private readonly string _geminiAutoScript;
+        private readonly string _codexAutoScript;
         private readonly string _logDir;
         private readonly string _versionFile;
         private readonly string _passwordFile;
@@ -63,6 +69,7 @@ namespace McpControlPanel
         private Label _lblEndpoints;
         private Label _lblFunnel;
         private Label _lblTask;
+        private Label _lblHelpers;
         private TextBox _txtLog;
 
         private Button _btnStart;
@@ -75,6 +82,8 @@ namespace McpControlPanel
         private Button _btnCopyCommander;
         private Button _btnCopyDesktop;
         private Button _btnCopyPassword;
+        private Button _btnGeminiAuto;
+        private Button _btnCodexAuto;
 
         private Timer _timer;
         private bool _isBusy;
@@ -87,6 +96,8 @@ namespace McpControlPanel
             _startScript = Path.Combine(_root, "start-all.ps1");
             _stopScript = Path.Combine(_root, "stop-stack.ps1");
             _registerScript = Path.Combine(_root, "register-task.ps1");
+            _geminiAutoScript = Path.Combine(_root, "gemini_auto_allow.ps1");
+            _codexAutoScript = Path.Combine(_root, "codex_auto_resume.ps1");
             _logDir = Path.Combine(_root, "logs");
             _versionFile = Path.Combine(_root, "mcp-auth-proxy.exe.version.json");
             _passwordFile = Path.Combine(_root, "auth-password.txt");
@@ -103,8 +114,8 @@ namespace McpControlPanel
         private void InitializeUi()
         {
             Text = "MCP 控制台 (" + _root + ")";
-            Size = new Size(684, 572);
-            MinimumSize = new Size(650, 520);
+            Size = new Size(684, 648);
+            MinimumSize = new Size(650, 580);
             StartPosition = FormStartPosition.CenterScreen;
             Font = new Font("Microsoft YaHei UI", 9.5f);
             BackColor = Color.FromArgb(24, 24, 28);
@@ -126,10 +137,10 @@ namespace McpControlPanel
             var infoPanel = new TableLayoutPanel
             {
                 Location = new Point(16, 62),
-                Size = new Size(636, 158),
+                Size = new Size(636, 186),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                 ColumnCount = 2,
-                RowCount = 5,
+                RowCount = 6,
                 BackColor = Color.FromArgb(34, 34, 40),
                 Padding = new Padding(12, 8, 12, 8)
             };
@@ -141,10 +152,11 @@ namespace McpControlPanel
             _lblEndpoints = AddInfoRow(infoPanel, 2, "MCP 端点");
             _lblFunnel = AddInfoRow(infoPanel, 3, "Tailscale Funnel");
             _lblTask = AddInfoRow(infoPanel, 4, "开机自启任务");
+            _lblHelpers = AddInfoRow(infoPanel, 5, "辅助自动化工具");
 
             var btnRow1 = new FlowLayoutPanel
             {
-                Location = new Point(16, 232),
+                Location = new Point(16, 260),
                 Size = new Size(636, 40),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                 FlowDirection = FlowDirection.LeftToRight,
@@ -169,7 +181,7 @@ namespace McpControlPanel
 
             var btnRow2 = new FlowLayoutPanel
             {
-                Location = new Point(16, 276),
+                Location = new Point(16, 304),
                 Size = new Size(636, 40),
                 Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
                 FlowDirection = FlowDirection.LeftToRight,
@@ -188,18 +200,35 @@ namespace McpControlPanel
 
             btnRow2.Controls.AddRange(new Control[] { _btnCopyAll, _btnCopyCommander, _btnCopyDesktop, _btnCopyPassword });
 
+            var btnRow3 = new FlowLayoutPanel
+            {
+                Location = new Point(16, 348),
+                Size = new Size(636, 40),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false
+            };
+
+            _btnGeminiAuto = MakeButton("启动 Gemini 自动审批", Color.FromArgb(34, 139, 84), 178);
+            _btnCodexAuto = MakeButton("启动 Codex 自动续跑", Color.FromArgb(34, 139, 84), 178);
+
+            _btnGeminiAuto.Click += async (s, e) => await ToggleHelperToolAsync("Gemini 自动审批", _geminiAutoScript, "gemini_auto_allow", _lastStatus.GeminiAutoUp);
+            _btnCodexAuto.Click += async (s, e) => await ToggleHelperToolAsync("Codex 自动续跑", _codexAutoScript, "codex_auto_resume", _lastStatus.CodexAutoUp);
+
+            btnRow3.Controls.AddRange(new Control[] { _btnGeminiAuto, _btnCodexAuto });
+
             var lblLogTitle = new Label
             {
                 Text = "运行输出 / 最近启动日志 (start-all.log)",
-                Location = new Point(16, 324),
+                Location = new Point(16, 396),
                 Size = new Size(420, 22),
                 ForeColor = Color.FromArgb(170, 170, 185)
             };
 
             _txtLog = new TextBox
             {
-                Location = new Point(16, 348),
-                Size = new Size(636, 172),
+                Location = new Point(16, 420),
+                Size = new Size(636, 176),
                 Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
                 Multiline = true,
                 ReadOnly = true,
@@ -212,6 +241,7 @@ namespace McpControlPanel
 
             Controls.Add(_txtLog);
             Controls.Add(lblLogTitle);
+            Controls.Add(btnRow3);
             Controls.Add(btnRow2);
             Controls.Add(btnRow1);
             Controls.Add(infoPanel);
@@ -220,7 +250,7 @@ namespace McpControlPanel
 
         private Label AddInfoRow(TableLayoutPanel panel, int row, string title)
         {
-            panel.RowStyles.Add(new RowStyle(SizeType.Percent, 20));
+            panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / 6f));
             var k = new Label
             {
                 Text = title,
@@ -383,6 +413,30 @@ namespace McpControlPanel
             st.ProxyPid = p8080;
             st.AuthUp = p8443 > 0;
             st.AuthPid = p8443;
+
+            try
+            {
+                var gemProcs = Process.GetProcessesByName("gemini_auto_allow");
+                if (gemProcs.Length > 0)
+                {
+                    st.GeminiAutoUp = true;
+                    st.GeminiAutoPid = gemProcs[0].Id;
+                }
+                foreach (var p in gemProcs) p.Dispose();
+            }
+            catch { }
+
+            try
+            {
+                var codexProcs = Process.GetProcessesByName("codex_auto_resume");
+                if (codexProcs.Length > 0)
+                {
+                    st.CodexAutoUp = true;
+                    st.CodexAutoPid = codexProcs[0].Id;
+                }
+                foreach (var p in codexProcs) p.Dispose();
+            }
+            catch { }
 
             try
             {
@@ -709,6 +763,60 @@ namespace McpControlPanel
             {
                 MessageBox.Show("已取消或失败：" + ex.Message, "重新注册自启", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
+        }
+
+        private async Task ToggleHelperToolAsync(string displayName, string scriptPath, string procName, bool isRunning)
+        {
+            if (isRunning)
+            {
+                try
+                {
+                    int killed = 0;
+                    foreach (var p in Process.GetProcessesByName(procName))
+                    {
+                        try { p.Kill(); killed++; } catch { }
+                        p.Dispose();
+                    }
+                    _txtLog.AppendText("\r\n=== 已停止 " + displayName + " (" + killed + " 个进程) ===\r\n");
+                    _txtLog.SelectionStart = _txtLog.TextLength;
+                    _txtLog.ScrollToCaret();
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show("停止失败：" + ex.Message, displayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                await Task.Delay(300);
+                await RefreshStatusAsync(false);
+                return;
+            }
+
+            if (!File.Exists(scriptPath))
+            {
+                MessageBox.Show("找不到启动脚本：" + scriptPath, displayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "powershell.exe",
+                    Arguments = "-NoProfile -ExecutionPolicy Bypass -File \"" + scriptPath + "\"",
+                    WorkingDirectory = _root,
+                    UseShellExecute = true
+                };
+                Process.Start(psi);
+                _txtLog.AppendText("\r\n=== 已启动 " + displayName + "（首次运行会自动编译）===\r\n");
+                _txtLog.SelectionStart = _txtLog.TextLength;
+                _txtLog.ScrollToCaret();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("启动失败：" + ex.Message, displayName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+
+            await Task.Delay(1200);
+            await RefreshStatusAsync(false);
         }
 
         private void OpenLogs()
