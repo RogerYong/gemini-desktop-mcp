@@ -30,14 +30,24 @@ $Root          = $PSScriptRoot
 $LogDir        = Join-Path $Root 'logs'
 $AuthData      = Join-Path $Root 'auth-data'
 $ServerConfig  = Join-Path $Root 'servers.json'
+$McpProxyPythonDir = Join-Path $env:APPDATA 'uv\tools\mcp-proxy\Scripts'
+$McpProxyPython = Join-Path $McpProxyPythonDir 'python.exe'
 $PasswordFile  = Join-Path $Root 'auth-password.txt'
 $AuthProxyExe  = Join-Path $Root 'mcp-auth-proxy.exe'
+$CuaDriverExe  = Join-Path $env:LOCALAPPDATA 'Programs\Cua\cua-driver\bin\cua-driver.exe'
 $ProxyHost     = '127.0.0.1'
 $ProxyPort     = 8080
 $AuthHost      = '127.0.0.1'
 $AuthPort      = 8443
 $TailscaleExe  = 'C:\Program Files\Tailscale\tailscale.exe'
 $StateLog      = Join-Path $LogDir 'start-all.log'
+
+if (-not (Test-Path $McpProxyPython)) {
+    throw "mcp-proxy Python environment not found at $McpProxyPython. Run: uv tool install mcp-proxy"
+}
+$CuaDriverDir = Split-Path -Parent $CuaDriverExe
+$env:PATH = "$McpProxyPythonDir;$CuaDriverDir;$env:PATH"
+Set-Location -LiteralPath $Root
 
 New-Item -ItemType Directory -Force -Path $LogDir, $AuthData | Out-Null
 
@@ -97,6 +107,36 @@ if (-not $ExternalHost) {
 }
 $ExternalUrl = "https://$ExternalHost"
 
+# Cua Driver MCP connects to the per-user daemon so GUI work stays attached to
+# the interactive desktop. Start it here as well as from the optional Cua task,
+# which keeps the stack's own logon task self-contained.
+if (-not (Test-Path $CuaDriverExe)) {
+    throw "cua-driver not found at $CuaDriverExe. Install it from https://cua.ai/driver/install.ps1 first."
+}
+$cuaDaemon = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -eq 'cua-driver.exe' -and $_.CommandLine -match '(?i)\sserve(?:\s|$)' } |
+    Select-Object -First 1
+if ($cuaDaemon) {
+    Write-State "Cua Driver daemon already running (PID $($cuaDaemon.ProcessId))"
+}
+else {
+    Start-Detached -FilePath $CuaDriverExe -Arguments @('serve', '--grant', 'existing-profile', '--no-overlay') `
+        -OutLog (Join-Path $LogDir 'cua-driver.out.log') `
+        -ErrLog (Join-Path $LogDir 'cua-driver.err.log')
+    for ($attempt = 1; $attempt -le 20; $attempt++) {
+        $cuaDaemon = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -eq 'cua-driver.exe' -and $_.CommandLine -match '(?i)\sserve(?:\s|$)' } |
+            Select-Object -First 1
+        if ($cuaDaemon) { break }
+        Start-Sleep -Milliseconds 250
+    }
+    if (-not $cuaDaemon) {
+        Show-LogTail (Join-Path $LogDir 'cua-driver.err.log')
+        throw 'Cua Driver daemon did not start.'
+    }
+    Write-State "Started Cua Driver daemon (PID $($cuaDaemon.ProcessId))"
+}
+
 # ----------------------------------------------------------------- password
 if (Test-Path $PasswordFile) {
     $AuthPassword = (Get-Content -Path $PasswordFile -Raw).Trim()
@@ -117,7 +157,9 @@ else {
 
 # ------------------------------------------------------- process / port util
 function Get-ListenerPid([int]$Port) {
-    $conn = Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue | Select-Object -First 1
+    $conn = Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue |
+        Where-Object { $_.LocalAddress -in @('127.0.0.1', '::1') } |
+        Select-Object -First 1
     if ($conn) { return [int]$conn.OwningProcess }
     return $null
 }
@@ -282,7 +324,7 @@ Start-Detached -FilePath $mcpProxyExe -Arguments $proxyArgs `
     -ErrLog  (Join-Path $LogDir 'mcp-proxy.err.log')
 Write-State "Started mcp-proxy on ${ProxyHost}:$ProxyPort"
 
-if (-not (Wait-Port $ProxyPort 30)) {
+if (-not (Wait-Port $ProxyPort 180)) {
     Show-LogTail (Join-Path $LogDir 'mcp-proxy.err.log')
     throw "mcp-proxy did not bind $ProxyHost`:$ProxyPort"
 }
@@ -303,7 +345,7 @@ Start-Detached -FilePath $AuthProxyExe -Arguments $authArgs `
     -ErrLog  (Join-Path $LogDir 'mcp-auth-proxy.err.log')
 Write-State "Started mcp-auth-proxy on ${AuthHost}:$AuthPort (external $ExternalUrl)"
 
-if (-not (Wait-Port $AuthPort 30)) {
+if (-not (Wait-Port $AuthPort 60)) {
     Show-LogTail (Join-Path $LogDir 'mcp-auth-proxy.err.log')
     throw "mcp-auth-proxy did not bind ${AuthHost}:$AuthPort"
 }

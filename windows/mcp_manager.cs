@@ -545,18 +545,20 @@ namespace McpControlPanel
             try
             {
                 string output = RunCapture("netstat.exe", "-ano -p TCP", 4000);
-                string suffix = ":" + port + " ";
                 foreach (var raw in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
                 {
                     var line = raw.Trim();
                     if (line.IndexOf("LISTENING", StringComparison.OrdinalIgnoreCase) < 0) continue;
-                    if (line.IndexOf(suffix, StringComparison.Ordinal) < 0) continue;
                     var parts = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
                     if (parts.Length >= 5)
                     {
                         string local = parts[1];
                         if (local.EndsWith(":" + port, StringComparison.Ordinal))
                         {
+                            bool loopback = local.StartsWith("127.0.0.1:", StringComparison.Ordinal) ||
+                                            local.StartsWith("[::1]:", StringComparison.Ordinal) ||
+                                            local.StartsWith("::1:", StringComparison.Ordinal);
+                            if (!loopback) continue;
                             int pid;
                             if (int.TryParse(parts[parts.Length - 1], out pid))
                                 return pid;

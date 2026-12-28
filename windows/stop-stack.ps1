@@ -1,5 +1,5 @@
 # Stopper for the MCP stack (ordinary user permissions; use elevated shell if processes were started elevated).
-# Kills whatever owns 8080/8443 plus any mcp-proxy / mcp-auth-proxy process tree.
+# Kills loopback listeners on 8080/8443 plus any mcp-proxy / mcp-auth-proxy process tree.
 $ErrorActionPreference = 'Continue'
 $LogDir = Join-Path $PSScriptRoot 'logs'
 New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
@@ -16,7 +16,9 @@ foreach ($p in $all) {
 
 $roots = New-Object System.Collections.Generic.HashSet[int]
 foreach ($port in @(8080, 8443)) {
-    $conn = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue | Select-Object -First 1
+    $conn = Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue |
+        Where-Object { $_.LocalAddress -in @('127.0.0.1', '::1') } |
+        Select-Object -First 1
     if ($conn) { [void]$roots.Add([int]$conn.OwningProcess) }
 }
 foreach ($p in $all) {
@@ -52,9 +54,11 @@ foreach ($target in $kill) {
 }
 
 for ($i = 0; $i -lt 40; $i++) {
-    $busy = Get-NetTCPConnection -State Listen -LocalPort 8080, 8443 -ErrorAction SilentlyContinue
+    $busy = Get-NetTCPConnection -State Listen -LocalPort 8080, 8443 -ErrorAction SilentlyContinue |
+        Where-Object { $_.LocalAddress -in @('127.0.0.1', '::1') }
     if (-not $busy) { break }
     Start-Sleep -Milliseconds 250
 }
-$remaining = Get-NetTCPConnection -State Listen -LocalPort 8080, 8443 -ErrorAction SilentlyContinue
+$remaining = Get-NetTCPConnection -State Listen -LocalPort 8080, 8443 -ErrorAction SilentlyContinue |
+    Where-Object { $_.LocalAddress -in @('127.0.0.1', '::1') }
 Add-Content -Path $log -Value ("=== done. ports still busy: {0} ===" -f (($remaining | ForEach-Object { $_.LocalPort }) -join ',')) -Encoding UTF8

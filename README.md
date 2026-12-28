@@ -40,13 +40,16 @@ Gemini Mac 桌面端已内置基础的本地文件读写、命令执行与 Compu
 │   └── agy_auto_resume.sh         # 自动编译并启动 agy_auto_resume 的入口脚本
 └── windows/
     ├── README.md                  # Windows Remote MCP 架构、脚本运维与踩坑清单
-    ├── servers.json               # cua-driver + desktop-commander@0.3.5 配置
+    ├── servers.json               # all 聚合入口 + Cua Driver + Desktop Commander 配置
+    ├── aggregator.py               # 单一 /servers/all/mcp 聚合服务
     ├── start-all.ps1              # 单例启动、端口归属校验、日志轮转
     ├── stop-stack.ps1             # 进程树清理停栈
     ├── register-task.ps1          # 注册交互式 AtLogOn 计划任务（避开 Session 0）
     ├── fetch-mcp-auth-proxy.ps1   # 按钉住版本拉取并校验 mcp-auth-proxy
     ├── gemini_auto_allow.cs       # 原生 UI Automation 自动审批（多会话切换/防打断/异常暂停/解锁恢复）
     └── gemini_auto_allow.ps1      # 自动编译（内置 csc.exe）并启动 gemini_auto_allow.exe
+    ├── mcp_manager.cs             # Windows 状态控制台
+    └── build-mcp-manager.ps1      # 编译控制台并创建桌面快捷方式
 ```
 
 ## 快速开始

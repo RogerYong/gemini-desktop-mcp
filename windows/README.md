@@ -9,8 +9,9 @@ Gemini App (Custom apps)
   └─ HTTPS 443  https://<machine>.<tailnet>.ts.net  (Tailscale Funnel，TLS 终结)
        └─ mcp-auth-proxy   127.0.0.1:8443   OAuth 2.1 / PKCE(S256) / 密码登录
             └─ mcp-proxy   127.0.0.1:8080   stdio 聚合 → StreamableHTTP
-                 ├─ commander  npx @wonderwhy-er/desktop-commander@0.3.5   (终端 + 文件，25 工具)
-                 └─ desktop    cua-driver mcp                              (桌面 Computer Use，63 工具)
+                 ├─ commander  npx @wonderwhy-er/desktop-commander@0.3.5   (终端 + 文件)
+                 ├─ desktop    cua-driver mcp --legacy-mcp                (桌面 Computer Use 工具集)
+                 └─ all        aggregator.py → commander + desktop         (单一聚合入口)
 ```
 
 ---
@@ -70,9 +71,21 @@ Get-Content .\auth-password.txt
 
 在 **Gemini → Settings → Connected Apps → Custom apps** 中依次添加：
 
-- **终端 + 文件**：`https://<machine>.<tailnet>.ts.net/servers/commander/mcp`
-- **桌面操作**：`https://<machine>.<tailnet>.ts.net/servers/desktop/mcp`
+- **ALL MCP（推荐单个 Gemini 应用）**：`https://<machine>.<tailnet>.ts.net/servers/all/mcp`
+- 可选独立入口 **终端 + 文件**：`https://<machine>.<tailnet>.ts.net/servers/commander/mcp`
+- 可选独立入口 **桌面操作**：`https://<machine>.<tailnet>.ts.net/servers/desktop/mcp`
 - **OAuth 登录密码**：即 `auth-password.txt` 中的内容（重启不变）。
+
+`all` 由 `aggregator.py` 聚合两个后端，并裁剪少用工具以符合 Gemini 的单 MCP 工具数量和响应体限制。
+Windows Cua Driver 新版本默认只提供 3 个高层工具；`servers.json` 中启用 `--legacy-mcp`，使聚合器能收集完整的桌面工具集。
+
+### MCP 控制台与桌面快捷方式
+
+运行以下命令编译状态控制台，并在当前用户桌面创建或更新「MCP Status Console」快捷方式：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build-mcp-manager.ps1
+```
 
 > 若需调整 `servers.json`（例如额外配置其他盘符或 MCP），修改后需带 `-Restart` 重启生效；脚本内的 Tailscale 域名与盘符均会自动探测。
 

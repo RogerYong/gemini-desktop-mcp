@@ -5,6 +5,7 @@
       "command": "cua-driver",
       "args": [
         "mcp",
+        "--legacy-mcp",
         "--grant",
         "existing-profile"
       ],
@@ -17,6 +18,14 @@
         "-y",
         "@wonderwhy-er/desktop-commander@0.3.5",
         "--no-onboarding"
+      ],
+      "transportType": "stdio"
+    },
+    "all": {
+      "enabled": true,
+      "command": "python",
+      "args": [
+        "aggregator.py"
       ],
       "transportType": "stdio"
     }
