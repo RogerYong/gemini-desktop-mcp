@@ -226,11 +226,11 @@ async def handle_call_tool(
             session = await stack.enter_async_context(ClientSession(read, write))
             await session.initialize()
             res = await session.call_tool(real_name, arguments or {})
-            # Clear structuredContent after ensuring it is embedded in content[]
-            # so the outer mcp-proxy does not append a duplicate JSON text block.
+            # Preserve structuredContent: clients validate it against the tool's
+            # outputSchema. Keep a text copy for clients that only read content[].
             return types.CallToolResult(
                 content=_merge_structured_content(res),
-                structuredContent=None,
+                structuredContent=res.structuredContent,
                 isError=res.isError,
             )
     except Exception as exc:

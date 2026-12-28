@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -30,7 +30,7 @@ namespace CodexAutoResume
         private static readonly string[] UsageNames = { "用量", "Usage" };
         private static readonly string[] DictateNames = { "听写", "语音", "Dictate", "Voice" };
 
-        private static readonly Regex ResetTimeCn = new Regex(@"重置时间[：:]\s*(\d{1,2}):(\d{2})", RegexOptions.Compiled);
+        private static readonly Regex ResetTimeCn = new Regex(@"(?:重置时间[：:]\s*|将于\s*)(\d{1,2}):(\d{2})(?:\s*重置)?", RegexOptions.Compiled);
         private static readonly Regex ResetTimeEn = new Regex(@"(?:Resets?|Reset)\s+(?:at\s+)?(\d{1,2}):(\d{2})", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         private static readonly Regex RemainCn = new Regex(@"剩余\s*(\d{1,3})\s*%", RegexOptions.Compiled);
         private static readonly Regex RemainEn = new Regex(@"(\d{1,3})\s*%\s*(?:left|remaining)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -207,7 +207,7 @@ namespace CodexAutoResume
                         st.DictateBtn = el;
                 }
 
-                // Parse quota text if popover is open
+                // Parse quota text if popover or reset banner is visible
                 if (!string.IsNullOrEmpty(name))
                 {
                     if (name.IndexOf("5 小时", StringComparison.OrdinalIgnoreCase) >= 0
@@ -277,7 +277,102 @@ namespace CodexAutoResume
             {
                 try { ((InvokePattern)pat).Invoke(); return true; } catch { }
             }
+            if (el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pat))
+            {
+                try { ((SelectionItemPattern)pat).Select(); return true; } catch { }
+            }
             return false;
+        }
+
+        static bool SetElementValue(AutomationElement el, string text)
+        {
+            if (el == null) return false;
+            object pat;
+            if (el.TryGetCurrentPattern(ValuePattern.Pattern, out pat))
+            {
+                try { ((ValuePattern)pat).SetValue(text); return true; } catch { }
+            }
+            return false;
+        }
+
+        static AutomationElement FindSidebarChat(AutomationElement win, string keyword, out string matchedName)
+        {
+            matchedName = "";
+            string kw = (keyword ?? "").Trim();
+            if (kw.Length == 0) return null;
+
+            System.Windows.Rect winRect = System.Windows.Rect.Empty;
+            try { winRect = win.Current.BoundingRectangle; } catch { }
+            double sidebarLimit = winRect.IsEmpty ? 520 : winRect.X + Math.Min(560, Math.Max(420, winRect.Width * 0.28));
+
+            var all = win.FindAll(TreeScope.Descendants, Condition.TrueCondition);
+            AutomationElement exactMatch = null;
+            string exactLabel = "";
+            AutomationElement partialMatch = null;
+            string partialLabel = "";
+
+            foreach (AutomationElement el in all)
+            {
+                string ct = "";
+                string name = "";
+                System.Windows.Rect rect = System.Windows.Rect.Empty;
+                try
+                {
+                    ct = el.Current.ControlType.ProgrammaticName;
+                    name = (el.Current.Name ?? "").Trim();
+                    rect = el.Current.BoundingRectangle;
+                }
+                catch { continue; }
+
+                if (string.IsNullOrEmpty(name)) continue;
+                if (rect.IsEmpty || rect.Width <= 0 || rect.Height <= 0) continue;
+                if (rect.X >= sidebarLimit) continue;
+                if (name.IndexOf(kw, StringComparison.OrdinalIgnoreCase) < 0) continue;
+
+                AutomationElement target = el;
+                if (ct == "ControlType.Text")
+                {
+                    try
+                    {
+                        var parent = TreeWalker.ControlViewWalker.GetParent(el);
+                        if (parent != null)
+                        {
+                            string pct = parent.Current.ControlType.ProgrammaticName;
+                            if (pct == "ControlType.Button" || pct == "ControlType.ListItem" || pct == "ControlType.Hyperlink" || pct == "ControlType.TreeItem" || pct == "ControlType.Custom" || pct == "ControlType.Group")
+                                target = parent;
+                        }
+                    }
+                    catch { }
+                }
+                else if (ct != "ControlType.Button" && ct != "ControlType.ListItem" && ct != "ControlType.Hyperlink" && ct != "ControlType.TreeItem" && ct != "ControlType.Custom" && ct != "ControlType.Group")
+                {
+                    continue;
+                }
+
+                bool isExact = string.Equals(name, kw, StringComparison.OrdinalIgnoreCase);
+                if (isExact && exactMatch == null)
+                {
+                    exactMatch = target;
+                    exactLabel = name;
+                }
+                else if (partialMatch == null)
+                {
+                    partialMatch = target;
+                    partialLabel = name;
+                }
+            }
+
+            if (exactMatch != null)
+            {
+                matchedName = exactLabel;
+                return exactMatch;
+            }
+            if (partialMatch != null)
+            {
+                matchedName = partialLabel;
+                return partialMatch;
+            }
+            return null;
         }
 
         static void DumpTree(AutomationElement win)
@@ -320,7 +415,6 @@ namespace CodexAutoResume
             {
                 Thread.Sleep(700);
                 var st2 = ScanWindow(win);
-                // Close popover by invoking Usage button again
                 InvokeElement(st.UsageBtn);
                 if (st2.QuotaResetAt.HasValue)
                 {
@@ -332,6 +426,73 @@ namespace CodexAutoResume
             return null;
         }
 
+        static bool TriggerSend(Process proc, AutomationElement win, string chatLabel, bool allowEmpty, string fallbackPrompt)
+        {
+            string tag = string.IsNullOrEmpty(chatLabel) ? "" : "[" + chatLabel + "] ";
+            for (int attempt = 1; attempt <= 60; attempt++)
+            {
+                proc = FindCodexProcess();
+                win = GetCodexWindow(proc);
+                if (win == null)
+                {
+                    Log(tag + "警告: 未找到 Codex 窗口，10s 后重试...");
+                    Thread.Sleep(10000);
+                    continue;
+                }
+
+                var st = ScanWindow(win);
+                if (st.StopBtn != null)
+                {
+                    Log(string.Format("{0}等待中 ({1}/60): Codex 仍在生成中（检测到「停止」按钮），10s 后重试...", tag, attempt));
+                    Thread.Sleep(10000);
+                    continue;
+                }
+
+                string currentDraft = st.DraftText ?? "";
+                if (string.IsNullOrWhiteSpace(currentDraft) && !string.IsNullOrEmpty(fallbackPrompt) && st.InputEdit != null)
+                {
+                    if (SetElementValue(st.InputEdit, fallbackPrompt))
+                    {
+                        Log(string.Format("{0}输入框为空，已填入回退提示词（长度 {1}）", tag, fallbackPrompt.Length));
+                        Thread.Sleep(400);
+                        currentDraft = fallbackPrompt;
+                        st = ScanWindow(win);
+                    }
+                    else
+                    {
+                        Log(tag + "警告: 写入回退提示词失败（ValuePattern 不可用）");
+                    }
+                }
+
+                if (!allowEmpty && st.InputEdit != null && string.IsNullOrWhiteSpace(currentDraft))
+                {
+                    Log(tag + "中止: 检测到输入框为空且未提供 --fallback-prompt，已跳过。");
+                    return false;
+                }
+
+                if (st.SendBtn != null && st.SendBtn.Current.IsEnabled)
+                {
+                    ShowWindow(proc.MainWindowHandle, SW_RESTORE);
+                    SetForegroundWindow(proc.MainWindowHandle);
+                    Thread.Sleep(250);
+                    if (InvokeElement(st.SendBtn))
+                    {
+                        Log(string.Format("{0}成功: 已点击发送按钮「{1}」（草稿长度 {2}）。", tag, st.SendBtnName, currentDraft.Length));
+                        return true;
+                    }
+                    Log(tag + "警告: Invoke 发送按钮失败，5s 后重试...");
+                    Thread.Sleep(5000);
+                    continue;
+                }
+
+                Log(string.Format("{0}等待中 ({1}/60): 未找到可用的发送按钮，5s 后重试...", tag, attempt));
+                Thread.Sleep(5000);
+            }
+
+            Log(tag + "ERROR: 超过最大重试次数仍未成功触发发送。");
+            return false;
+        }
+
         static int Main(string[] args)
         {
             Console.OutputEncoding = Encoding.UTF8;
@@ -341,6 +502,8 @@ namespace CodexAutoResume
             bool dumpTree = false;
             bool allowEmpty = false;
             bool waitMinutesSet = false;
+            var chatKeywords = new List<string>();
+            string fallbackPrompt = null;
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -369,13 +532,26 @@ namespace CodexAutoResume
                 {
                     int.TryParse(args[++i], out bufferSec);
                 }
+                else if (a == "--chats" && i + 1 < args.Length)
+                {
+                    string raw = args[++i];
+                    foreach (var part in raw.Split(','))
+                    {
+                        string kw = part.Trim();
+                        if (kw.Length > 0) chatKeywords.Add(kw);
+                    }
+                }
+                else if (a == "--fallback-prompt" && i + 1 < args.Length)
+                {
+                    fallbackPrompt = args[++i];
+                }
                 else if (a == "--dry-run") dryRun = true;
                 else if (a == "--dump-tree") dumpTree = true;
                 else if (a == "--allow-empty") allowEmpty = true;
                 else if (a == "-h" || a == "--help")
                 {
-                    Console.WriteLine("用法: codex_auto_resume.exe [--at HH:MM | --wait-minutes N] [--buffer-sec 30] [--dry-run] [--dump-tree] [--allow-empty]");
-                    Console.WriteLine("不传 --at 时自动读取 Codex「用量」弹窗中的重置时间；发送前不修改输入框已有提示词。");
+                    Console.WriteLine("用法: codex_auto_resume.exe [--at HH:MM | --wait-minutes N] [--buffer-sec 30] [--chats \"kw1,kw2\"] [--fallback-prompt \"继续\"] [--dry-run] [--dump-tree] [--allow-empty]");
+                    Console.WriteLine("不传 --at 时自动读取 Codex 界面横幅或「用量」弹窗中的重置时间；发送前不修改输入框已有提示词。");
                     return 0;
                 }
             }
@@ -413,10 +589,18 @@ namespace CodexAutoResume
                     st.QuotaResetAt.HasValue ? st.QuotaResetAt.Value.ToString("yyyy-MM-dd HH:mm") : "none"));
                 if (st.DraftText.Length > 0)
                     Log("DRY-RUN 草稿预览: " + (st.DraftText.Length > 80 ? st.DraftText.Substring(0, 80) + "..." : st.DraftText));
+                foreach (var kw in chatKeywords)
+                {
+                    string matched;
+                    var el = FindSidebarChat(win, kw, out matched);
+                    if (el != null)
+                        Log(string.Format("DRY-RUN CHAT '{0}': MATCHED '{1}'", kw, matched));
+                    else
+                        Log(string.Format("DRY-RUN CHAT '{0}': NOT FOUND", kw));
+                }
                 return 0;
             }
 
-            // Prevent system idle sleep while waiting
             SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
             try
             {
@@ -425,7 +609,7 @@ namespace CodexAutoResume
                     targetAt = ProbeQuotaResetTime(win);
                     if (!targetAt.HasValue)
                     {
-                        Log("ERROR: 未能自动读取重置时间，请先传入 --at HH:MM（例如 --at 21:28）");
+                        Log("ERROR: 未能自动读取重置时间，请先传入 --at HH:MM（例如 --at 04:02）");
                         return 3;
                     }
                 }
@@ -454,52 +638,48 @@ namespace CodexAutoResume
                 }
 
                 Log("已到达恢复时间，正在检查 Codex 状态并准备点击发送...");
-                for (int attempt = 1; attempt <= 60; attempt++)
+                if (chatKeywords.Count == 0)
                 {
-                    proc = FindCodexProcess();
-                    win = GetCodexWindow(proc);
-                    if (win == null)
+                    return TriggerSend(proc, win, null, allowEmpty, fallbackPrompt) ? 0 : 4;
+                }
+                else
+                {
+                    bool allOk = true;
+                    foreach (var kw in chatKeywords)
                     {
-                        Log("警告: 未找到 Codex 窗口，10s 后重试...");
-                        Thread.Sleep(10000);
-                        continue;
-                    }
-
-                    var st = ScanWindow(win);
-                    if (st.StopBtn != null)
-                    {
-                        Log(string.Format("等待中 ({0}/60): Codex 仍在生成中（检测到「停止」按钮），10s 后重试...", attempt));
-                        Thread.Sleep(10000);
-                        continue;
-                    }
-
-                    if (!allowEmpty && st.InputEdit != null && string.IsNullOrWhiteSpace(st.DraftText))
-                    {
-                        Log("中止: 检测到输入框为空，为避免误发已取消（如确需空发请加 --allow-empty）。");
-                        return 4;
-                    }
-
-                    if (st.SendBtn != null && st.SendBtn.Current.IsEnabled)
-                    {
+                        proc = FindCodexProcess();
+                        win = GetCodexWindow(proc);
+                        if (win == null)
+                        {
+                            Log("[" + kw + "] 未找到 Codex 窗口，跳过。");
+                            allOk = false;
+                            continue;
+                        }
+                        string matched;
+                        var el = FindSidebarChat(win, kw, out matched);
+                        if (el == null)
+                        {
+                            Log("[" + kw + "] 未在左侧边栏找到匹配会话，跳过。");
+                            allOk = false;
+                            continue;
+                        }
                         ShowWindow(proc.MainWindowHandle, SW_RESTORE);
                         SetForegroundWindow(proc.MainWindowHandle);
-                        Thread.Sleep(250);
-                        if (InvokeElement(st.SendBtn))
+                        Thread.Sleep(200);
+                        if (!InvokeElement(el))
                         {
-                            Log(string.Format("成功: 已点击发送按钮「{0}」（未改动原草稿，长度 {1}）。", st.SendBtnName, st.DraftText.Length));
-                            return 0;
+                            Log("[" + kw + "] 切换到「" + matched + "」失败（Invoke/Select 不可用），跳过。");
+                            allOk = false;
+                            continue;
                         }
-                        Log("警告: Invoke 发送按钮失败，5s 后重试...");
-                        Thread.Sleep(5000);
-                        continue;
+                        Log("[" + kw + "] 已切换到会话「" + matched + "」，等待加载...");
+                        Thread.Sleep(1200);
+                        if (!TriggerSend(proc, win, kw, allowEmpty, fallbackPrompt))
+                            allOk = false;
+                        Thread.Sleep(1000);
                     }
-
-                    Log(string.Format("等待中 ({0}/60): 未找到可用的发送按钮，5s 后重试...", attempt));
-                    Thread.Sleep(5000);
+                    return allOk ? 0 : 5;
                 }
-
-                Log("ERROR: 超过最大重试次数仍未成功触发发送。");
-                return 5;
             }
             finally
             {

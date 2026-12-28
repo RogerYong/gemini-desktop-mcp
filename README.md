@@ -9,7 +9,7 @@
 | **接入模式** | **Local MCP**（`desktop-commander` 默认经 `mcp-proxy` 绕过宿主沙盒；`cua-driver` 原生 `stdio` 直连） | **Remote MCP**（公网 HTTPS + OAuth 2.1） |
 | **中间件** | `mcp-proxy`（LaunchAgent `com.gemini.mcp-proxy` 常驻 `127.0.0.1:8080`） | `mcp-proxy` + `mcp-auth-proxy` + Tailscale Funnel |
 | **可用端** | 仅限本机 Gemini Mac 桌面端 | Web / 移动端 / 任意 Gemini 客户端（经 Google 云端） |
-| **目录内容** | `README.md`、`setup-local.sh`、`servers.json`、`start-proxy.sh`、`install-launchagent.sh`、`gemini_auto_allow.swift`、`gemini_auto_allow.sh` | `README.md`、`start-all.ps1`、`stop-stack.ps1`、`register-task.ps1`、`fetch-mcp-auth-proxy.ps1`、`servers.json` |
+| **目录内容** | `README.md`、`setup-local.sh`、`servers.json`、`start-proxy.sh`、`install-launchagent.sh`、`gemini_auto_allow.swift`、`gemini_auto_allow.sh` | `README.md`、`start-all.ps1`、`stop-stack.ps1`、`register-task.ps1`、`fetch-mcp-auth-proxy.ps1`、`servers.json`、`gemini_auto_allow.cs`、`gemini_auto_allow.ps1` |
 
 ## 与 Gemini 客户端内置能力的区别
 
@@ -44,7 +44,9 @@ Gemini Mac 桌面端已内置基础的本地文件读写、命令执行与 Compu
     ├── start-all.ps1              # 单例启动、端口归属校验、日志轮转
     ├── stop-stack.ps1             # 进程树清理停栈
     ├── register-task.ps1          # 注册交互式 AtLogOn 计划任务（避开 Session 0）
-    └── fetch-mcp-auth-proxy.ps1   # 按钉住版本拉取并校验 mcp-auth-proxy
+    ├── fetch-mcp-auth-proxy.ps1   # 按钉住版本拉取并校验 mcp-auth-proxy
+    ├── gemini_auto_allow.cs       # 原生 UI Automation 自动审批（多会话切换/防打断/异常暂停/解锁恢复）
+    └── gemini_auto_allow.ps1      # 自动编译（内置 csc.exe）并启动 gemini_auto_allow.exe
 ```
 
 ## 快速开始
@@ -63,7 +65,7 @@ Gemini Mac 桌面端已内置基础的本地文件读写、命令执行与 Compu
 
 - 两个 MCP 合起来提供**文件读写 + 命令执行 + 桌面键鼠控制**的极高权限：
   - **macOS**：初始建议通过 `set_config_value` 收窄 `allowedDirectories`（若客户端提供路径权限开关也保持最小权限）；可选工具 `gemini_auto_allow` 仅建议在受控会话中开启。
-  - **Windows**：公网入口由 `mcp-auth-proxy`（OAuth 2.1 + PKCE）和随机密码保护；临时不用时可执行 `tailscale funnel reset` 切断公网暴露。
+  - **Windows**：公网入口由 `mcp-auth-proxy`（OAuth 2.1 + PKCE）和随机密码保护；临时不用时可执行 `tailscale funnel reset` 切断公网暴露；可选工具 `gemini_auto_allow` 仅建议在受控会话中开启。
 - 运行时密钥与状态（`auth-password.txt`、`auth-data/`、`logs/`、`*.exe` 及编译产物 `mac/gemini_auto_allow`）均已在 `.gitignore` 中排除，切勿提交到版本库。
 
 ## License

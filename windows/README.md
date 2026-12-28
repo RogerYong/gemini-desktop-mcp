@@ -106,6 +106,24 @@ tailscale funnel --bg 8443
 
 > 注：`tailscale funnel reset` 是 `v1.104.7` help 中明确列出的子命令（`SUBCOMMANDS: status | reset`），`tailscale funnel 8443 off` / `--https=443 off` 在该版本 help 中未列出，请勿依赖。
 
+### 可选：自动审批工具（`gemini_auto_allow`）
+
+使用系统内置 `.NET Framework 4.x` 的 `csc.exe` 编译为原生 UI Automation 可执行文件（零外部依赖，已由 `.gitignore` 的 `*.exe` 规则忽略），对齐 macOS 版的多会话切换、防打断、异常暂停与锁屏解锁恢复能力：
+
+```powershell
+# 首次运行自动编译并查看当前匹配到的 Gemini 窗口
+powershell -NoProfile -ExecutionPolicy Bypass -File .\gemini_auto_allow.ps1 --list-windows
+
+# 正常启动（默认轮询 1s、app-policy=always、防打断 5s）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\gemini_auto_allow.ps1
+
+# 常用参数（也支持环境变量 GEMINI_APP_POLICY / GEMINI_IDLE_SECONDS / GEMINI_WINDOW_TITLE）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\gemini_auto_allow.ps1 1.5 --app-policy once --idle-seconds 8
+```
+
+- `--app-policy always|once|off`（或 `-p`）：控制第三方 App 授权卡片点击策略（默认 `always`，点击“始终允许”后 Gemini 客户端会自动发出一条确认消息继续执行；改为 `once` 则每次仅临时放行）。
+- `--window-title <关键词>`：自定义匹配窗口标题关键词（默认匹配 `Gemini` 进程，或标题为 `Gemini` / `Google Gemini` 的 Chrome、Edge、Brave、Electron、WebView2、Firefox 窗口）。
+
 ### 网络排障：Clash 关闭 TUN 时让 Gemini 走系统代理
 
 Gemini Windows 桌面端（v1.29.3 实测）同时使用两套网络栈：
@@ -199,10 +217,11 @@ curl.exe --noproxy '*' -i -s -X POST "https://<machine>.<tailnet>.ts.net/servers
 | `start-all.ps1` / `stop-stack.ps1` | 已跟踪 | 单例启动、端口归属校验、日志轮转与进程树清理 |
 | `register-task.ps1` | 已跟踪 | 注册交互式 `AtLogOn` 计划任务 |
 | `fetch-mcp-auth-proxy.ps1` | 已跟踪 | 下载并校验 `mcp-auth-proxy.exe` |
+| `gemini_auto_allow.cs` / `gemini_auto_allow.ps1` | 已跟踪 | 可选的原生 UI Automation 自动审批工具及自动编译启动脚本 |
 | `auth-password.txt` | **已忽略** | 自动生成的 40 位随机 OAuth 登录密码 |
 | `auth-data/` | **已忽略** | `private_key.pem`（JWT 签名私钥）、`secret`、`db`（客户端与 Token） |
 | `logs/` | **已忽略** | 标准输出/错误与访问日志（超过 5 MB 自动轮转为 `.1`） |
-| `mcp-auth-proxy.exe` / `*.version.json` | **已忽略** | 本地二进制及其版本记录 sidecar |
+| `mcp-auth-proxy.exe` / `gemini_auto_allow.exe` / `*.version.json` | **已忽略** | 本地二进制及其版本记录 sidecar |
 
 ---
 
@@ -239,3 +258,4 @@ curl.exe --noproxy '*' -i -s -X POST "https://<machine>.<tailnet>.ts.net/servers
     - **注意**：每次执行 `uv tool upgrade mcp-proxy` 覆盖该文件后，需重新应用此补丁。
 13. **接管已打开浏览器需要 `--grant existing-profile`**：`servers.json` 中 `desktop.args` 必须包含 `"--grant", "existing-profile"`，否则 `browser_prepare` 会因缺少授权拒绝附着到用户现有的 Edge/Chrome 窗口。
 14. **开机自启等待 Tailscale MagicDNS 超时**：冷启动登录后网络与 Tailscale 客户端初始化较慢，早期 60 秒超时会导致 `MCP-Stack-AutoStart` 报错退出（`LastTaskResult: 1`）。`start-all.ps1` 已将等待 `Self.DNSName` 的重试延长至 `60 × 5s`（5 分钟），`register-task.ps1` 也为 `AtLogOn` 触发器增加了 `PT30S` 延迟。
+    - **常见坑**：修改 `register-task.ps1` 后必须用**管理员权限重新执行一次**，否则 Windows 计划任务里保留的仍是旧配置（`Delay` 为空、`RestartCount: 0`），一旦某次冷启动等待超过 5 分钟就会退出且不会自动重试。可通过 `Get-ScheduledTask -TaskName 'MCP-Stack-AutoStart'` 和 `Get-ScheduledTaskInfo -TaskName 'MCP-Stack-AutoStart'` 核对 `Delay`、`RestartCount` 与 `LastTaskResult`。
